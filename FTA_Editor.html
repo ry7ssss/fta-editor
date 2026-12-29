@@ -1,0 +1,1588 @@
+<!DOCTYPE html>
+<!--
+  FTA作成ツール（故障の木解析）  HTML 1ファイル版
+  使い方: このファイルをEdgeまたはChromeで開く。インストール・ビルド・通信は不要。
+
+  構成（上から順に）
+    1. モデル     … 事象の木、確率計算、JSON検証（画面に依存しない）
+    2. 図の生成   … buildScene() が図形リストを作る。画面・SVG・PPTXはすべてこれを使う
+    3. 出力       … SVG / PPTX / CSV
+    4. 状態と履歴 … タブ、選択、元に戻す
+    5. 画面       … 描画、メニュー、ダイアログ、マウス・キー操作
+    6. Excel連携  … Excelアドインとして開いたとき（URLに ?excel=pane）だけ動く
+  記号の見た目や配置を変えるときは、2だけを直せば画面と出力の両方に反映される。
+-->
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>FTA作成ツール</title>
+<style>
+:root { --line:#c9d3dc; --ink:#273442; --sub:#566273; --accent:#1468bf; --soft:#eaf3ff; }
+* { box-sizing:border-box; }
+html,body { height:100%; margin:0; }
+body { display:flex; flex-direction:column; font:13px/1.45 "Yu Gothic UI",Meiryo,sans-serif; color:var(--ink); background:#f3f6f9; user-select:none; }
+button,input,select,textarea { font:inherit; color:inherit; }
+button { background:#fff; border:1px solid var(--line); border-radius:5px; padding:4px 9px; cursor:pointer; white-space:nowrap; }
+button:hover:not(:disabled) { background:var(--soft); border-color:#9dbede; }
+button:disabled { opacity:.45; cursor:default; }
+button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+button.primary:hover:not(:disabled) { background:#0f569f; }
+:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+input,select,textarea { border:1px solid #aebbc7; border-radius:4px; padding:4px 6px; background:#fff; user-select:text; }
+#toolbar { display:flex; flex-wrap:wrap; gap:4px; padding:7px 8px; background:#fff; border-bottom:1px solid var(--line); }
+#toolbar i { width:1px; background:var(--line); margin:2px 4px; }
+#tabbar { display:flex; align-items:flex-end; gap:4px; padding:6px 8px 0; border-bottom:1px solid var(--line); }
+#tabs { display:flex; flex:1; min-width:0; overflow-x:auto; gap:2px; }
+#tabs button { border-radius:5px 5px 0 0; border-bottom:0; background:#e4ebf1; }
+#tabs button[aria-selected=true] { background:#fff; font-weight:bold; color:var(--accent); }
+#tabbar > button { margin-bottom:4px; }
+#main { flex:1; display:flex; min-height:0; }
+#side { width:400px; min-width:200px; display:flex; flex-direction:column; padding:8px; gap:8px; background:#fff; }
+#side.hidden { display:none; }
+#sideHead { display:flex; align-items:center; gap:4px; }
+#sideHead b { flex:1; }
+#tree { flex:1; overflow:auto; border:1px solid var(--line); border-radius:4px; }
+.row { display:flex; align-items:center; height:24px; padding-right:6px; cursor:default; }
+.row:hover { background:#f2f7fc; }
+.row.sel { background:#cfe4fa; }
+.row.drop { box-shadow:inset 0 0 0 2px var(--accent); }
+.row .tw { width:18px; flex:none; text-align:center; color:#46749d; cursor:pointer; }
+.row .nm { flex:1; min-width:60px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.row .gt { width:82px; flex:none; text-align:center; color:var(--sub); font-size:12px; }
+.row .pr { width:84px; flex:none; text-align:right; font-variant-numeric:tabular-nums; }
+.row.head { position:sticky; top:0; background:#eef3f7; font-size:12px; color:var(--sub); }
+#detail { border:1px solid var(--line); border-radius:4px; padding:6px 8px; white-space:pre-wrap; overflow-wrap:anywhere; max-height:140px; overflow:auto; }
+#edge { width:26px; flex:none; background:#e4ebf1; border-inline:1px solid var(--line); cursor:ew-resize; display:flex; align-items:center; justify-content:center; writing-mode:vertical-rl; color:#33597c; touch-action:none; }
+#edge:hover { background:#d6e4f0; }
+#right { flex:1; min-width:0; display:flex; flex-direction:column; }
+#canvas { flex:1; overflow:auto; background:#fff; position:relative; }
+#canvas svg { display:block; }
+#canvas text { pointer-events:auto; cursor:default; }
+#canvas line { pointer-events:none; }
+#canvas .hit { fill:transparent; }
+#canvas .drop { stroke:var(--accent); stroke-width:3; stroke-dasharray:6 3; }
+#canvas .fold { cursor:pointer; }
+#canvas .fold:hover rect { fill:#cfe4fa; }
+body.dragging, body.dragging * { cursor:grabbing !important; }
+#zoombar { display:flex; align-items:center; gap:6px; padding:5px 8px; border-top:1px solid var(--line); color:var(--sub); }
+#zoombar output { width:48px; text-align:center; }
+#zoombar span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#status { padding:4px 10px; background:#e4ebf1; border-top:1px solid var(--line); min-height:27px; }
+#bar { position:fixed; z-index:5; width:max-content; background:#e9f1fa; border:1px solid #7f9ab3; border-radius:5px; padding:5px; box-shadow:0 2px 8px #0003; }
+#bar div { display:flex; gap:4px; align-items:center; }
+#bar div + div { margin-top:5px; }
+#bar input { flex:1; min-width:200px; }
+#bar button { padding:2px 7px; }
+.menu { position:fixed; z-index:20; background:#fff; border:1px solid #9aa9b7; border-radius:5px; padding:4px; box-shadow:0 4px 14px #0004; max-height:96vh; overflow:auto; }
+.menu button { display:block; width:100%; text-align:left; border:0; padding:4px 14px; border-radius:3px; }
+.menu hr { border:0; border-top:1px solid var(--line); margin:4px 2px; }
+#pop { position:fixed; z-index:15; max-width:440px; background:#fffbe7; border:1px solid #d0a849; padding:8px 10px; white-space:pre-wrap; overflow-wrap:anywhere; pointer-events:none; box-shadow:0 2px 8px #0003; }
+dialog { border:1px solid #9aa9b7; border-radius:8px; padding:16px 18px; min-width:min(380px,94vw); max-width:min(640px,94vw); box-shadow:0 8px 30px #0005; }
+dialog::backdrop { background:#1b283533; }
+dialog h2 { font-size:15px; margin:0 0 10px; }
+dialog p { margin:0 0 8px; white-space:pre-wrap; overflow-wrap:anywhere; }
+dialog label { display:grid; grid-template-columns:112px 1fr; gap:8px; align-items:center; margin:7px 0; }
+dialog textarea, dialog select[size] { width:100%; }
+dialog .err { color:#b3261e; min-height:1.4em; }
+dialog footer { display:flex; justify-content:flex-end; gap:6px; margin-top:8px; }
+#toolbar .excel { background:#e8f3ec; border-color:#8fbf9f; color:#14532d; }
+#bar { max-width:calc(100vw - 8px); }
+@media (max-width:640px) {                                       /* Excelの作業ウィンドウなど狭い画面 */
+  #toolbar { flex-wrap:nowrap; overflow-x:auto; }
+  #toolbar > * { flex:none; }
+  #zoombar span { display:none; }
+  #bar div { flex-wrap:wrap; }
+  #bar input { min-width:140px; }
+}
+</style>
+</head>
+<body>
+<div id="toolbar"></div>
+<div id="tabbar"><div id="tabs" role="tablist"></div></div>
+<div id="main">
+  <div id="side">
+    <div id="sideHead"><b>FTA構造（事象一覧）</b></div>
+    <div id="tree" tabindex="0" role="tree" aria-label="FTA構造"></div>
+    <div id="detail"></div>
+  </div>
+  <div id="edge" title="クリックで一覧を開閉／ドラッグで幅を変更"></div>
+  <div id="right">
+    <div id="canvas"></div>
+    <div id="zoombar"></div>
+  </div>
+</div>
+<div id="status" role="status"></div>
+
+<script>
+'use strict';
+/* ===== 1. モデル ===================================================== */
+const KINDS = { TOP:'トップ事象', INTERMEDIATE:'展開事象', BASIC:'基本事象', UNDEVELOPED:'非展開事象',
+                HOUSE:'通常事象', TRANSFER_IN:'移行記号（IN）', TRANSFER_OUT:'移行記号（OUT）' };
+const GATES = { NONE:'ゲートなし', AND:'ANDゲート', OR:'ORゲート', CONSTRAINT:'制約ゲート' };
+const COMMON_KINDS = [['基本事象（円）','BASIC'],['展開事象（長方形）','INTERMEDIATE'],
+                      ['非展開事象（ひし形）','UNDEVELOPED'],['通常事象（家型）','HOUSE']];
+const isBranch = n => n.kind === 'TOP' || n.kind === 'INTERMEDIATE';
+const isTransfer = n => n.kind === 'TRANSFER_IN' || n.kind === 'TRANSFER_OUT';
+const canHoldLink = n => isTransfer(n) || n.out_enabled;
+const chars = s => Array.from(s);
+const cut = (s, n) => chars(String(s)).slice(0, n).join('');
+
+function newId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(6)), b => b.toString(16).padStart(2, '0')).join('');
+}
+/** 事象。キー名はJSON保存形式と同じ（Python版と互換）。 */
+function makeEvent(props = {}) {
+  return { uid:newId(), name:'新しい事象', kind:'BASIC', gate:'NONE', probability:0, memo:'', color:'',
+           out_enabled:false, out_name:'', link_id:'', collapsed:false, children:[], ...props };
+}
+const newRoot = () => makeEvent({ name:'トップ事象を入力', kind:'TOP', gate:'OR' });
+
+/** JSONの事象を検証して読み込む。不正なら例外。 */
+function parseEvent(d, ids = new Set(), depth = 0) {
+  if (depth > 200) throw new Error('階層数の上限（200）を超えています。');
+  if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('JSONの事象データが不正です。');
+  const kind = d.kind ?? 'BASIC', gate = d.gate ?? 'NONE', raw = d.children ?? [];
+  if (!Object.hasOwn(KINDS, kind) || !Object.hasOwn(GATES, gate)) throw new Error('事象種別またはゲートの指定が不正です。');
+  const p = Number(d.probability ?? 0);
+  if (!(p >= 0 && p <= 1)) throw new Error('発生確率は0～1の値で指定してください。');
+  if (!Array.isArray(raw) || raw.length > 1000) throw new Error('子事象のデータが不正です。');
+  if (!isBranch({ kind }) && raw.length) throw new Error('基本事象に子事象が存在します。');
+  if (gate === 'NONE' && raw.length > 1) throw new Error('複数の子事象にはANDまたはORゲートが必要です。');
+  let uid = String(d.uid ?? newId());
+  if (!uid || ids.has(uid)) uid = newId();
+  ids.add(uid);
+  const color = String(d.color ?? '');
+  return makeEvent({ uid, kind, gate, probability:p, name:cut(d.name ?? '事象', 500), memo:cut(d.memo ?? '', 10000),
+    color:/^#[0-9a-f]{6}$/i.test(color) ? color : '', out_enabled:!!d.out_enabled, out_name:cut(d.out_name ?? '', 500),
+    link_id:cut(d.link_id ?? '', 64), collapsed:!!d.collapsed, children:raw.map(c => parseEvent(c, ids, depth + 1)) });
+}
+function* walk(node, parent = null, depth = 0) {
+  yield { node, parent, depth };
+  for (const c of node.children) yield* walk(c, node, depth + 1);
+}
+const visibleChildren = n => n.collapsed ? [] : n.children;
+function* visibleWalk(node, depth = 0) {
+  yield { node, depth };
+  for (const c of visibleChildren(node)) yield* visibleWalk(c, depth + 1);
+}
+function find(root, uid) {
+  if (root) for (const hit of walk(root)) if (hit.node.uid === uid) return hit;
+  return null;
+}
+/** 独立事象を仮定した簡易計算。制約ゲートは未定義(NaN)。IN/OUTのリンク先は参照しない。 */
+function calcProbability(n) {
+  if (!n.children.length) return n.probability;
+  const ps = n.children.map(calcProbability);
+  if (n.gate === 'AND') return ps.reduce((a, p) => a * p, 1);
+  if (n.gate === 'OR') return 1 - ps.reduce((a, p) => a * (1 - p), 1);
+  return n.gate === 'NONE' && ps.length === 1 ? ps[0] : NaN;
+}
+/** 有効桁数を指定した数値表記（例: 0.51, 1e-05）。 */
+function fmtProb(p, digits) {
+  if (!Number.isFinite(p)) return '未定義';
+  if (p === 0) return '0';
+  const [m, e] = p.toExponential(digits - 1).split('e'), ex = Number(e);
+  if (ex < -4 || ex >= digits) return String(Number(m)) + 'e' + (ex < 0 ? '-' : '+') + String(Math.abs(ex)).padStart(2, '0');
+  return String(Number(p.toPrecision(digits)));
+}
+function shortText(text, limit) {
+  const s = chars(String(text).replace(/[\r\n]+/g, ' '));
+  return s.length > limit ? s.slice(0, limit - 1).join('') + '…' : s.join('');
+}
+function wrapText(text, maxChars = 15, maxLines = 3) {
+  const lines = [];
+  for (const para of text.replace(/\r/g, '').split('\n')) {
+    const c = chars(para);
+    if (!c.length) lines.push('');
+    for (let i = 0; i < c.length; i += maxChars) lines.push(c.slice(i, i + maxChars).join(''));
+  }
+  if (lines.length <= maxLines) return lines;
+  const out = lines.slice(0, maxLines);
+  out[maxLines - 1] = chars(out[maxLines - 1]).slice(0, -1).join('') + '…';
+  return out;
+}
+
+/* ===== 2. 図の生成 =================================================== */
+const NODE_W = 188, NODE_H = 66, COL = 232, ROW = 218, TOP = 45, LEFT = 125, GATE_Y = 108, BRANCH_Y = 158;
+const INK = '#273442', BLUE = '#1468bf';
+
+function layout(root) {
+  const pos = new Map(), spans = new Map();
+  let maxDepth = 0, hasOut = false;
+  const measure = n => {
+    const c = visibleChildren(n), s = c.length ? c.reduce((a, x) => a + measure(x), 0) : 1;
+    spans.set(n.uid, s);
+    return s;
+  };
+  const place = (n, left, depth) => {
+    pos.set(n.uid, { x:LEFT + (left + spans.get(n.uid) / 2 - .5) * COL, y:TOP + depth * ROW });
+    maxDepth = Math.max(maxDepth, depth);
+    hasOut ||= n.out_enabled;
+    for (const c of visibleChildren(n)) { place(c, left, depth + 1); left += spans.get(c.uid); }
+  };
+  const total = measure(root);
+  place(root, 0, 0);
+  return { pos, width:Math.max(480, total * COL + (hasOut ? 245 : 110)), height:(maxDepth + 1) * ROW + 80 };
+}
+function gatePoints(gate, x, y) {
+  if (gate === 'CONSTRAINT') return [[x,y-23],[x+25,y-12],[x+25,y+13],[x,y+24],[x-25,y+13],[x-25,y-12]];
+  const bez = (...p) => Array.from({ length:17 }, (_, i) => {
+    const t = i / 16, q = 1 - t, k = [q*q*q, 3*q*q*t, 3*q*t*t, t*t*t];
+    return [0, 1].map(a => k.reduce((s, w, j) => s + w * p[j][a], 0));
+  });
+  if (gate === 'AND') return [...bez([x-26,y+21],[x-26,y-2],[x-22,y-23],[x,y-23]),
+    ...bez([x,y-23],[x+22,y-23],[x+26,y-2],[x+26,y+21]).slice(1), [x-26,y+21]];
+  return [...bez([x-26,y+20],[x-25,y-5],[x-7,y-13],[x,y-23]),
+    ...bez([x,y-23],[x+7,y-13],[x+25,y-5],[x+26,y+20]).slice(1),
+    ...bez([x+26,y+20],[x+10,y+6],[x-10,y+6],[x-26,y+20]).slice(1)];
+}
+const loneTransferIn = n => { const c = visibleChildren(n); return c.length === 1 && c[0].kind === 'TRANSFER_IN'; };
+
+/** 図形リストを作る。part は操作対象の区別（event / out / comment）。 */
+function buildScene(root, selected = null) {
+  const { pos, width, height } = layout(root), items = [];
+  const nodes = Array.from(visibleWalk(root), v => v.node);
+  const add = (shape, uid, props, part = 'event') => items.push({ shape, uid, part, stroke:INK, sw:2, fill:'#ffffff', ...props });
+  const line = (uid, x1, y1, x2, y2, props) => add('line', uid, { x1, y1, x2, y2, ...props });
+  const text = (uid, x, y, t, props, part) => add('text', uid, { x, y, text:t, size:10, bold:false, fill:'#222222', ...props }, part);
+  const label = (uid, x, y, name, [perLine, max, gap], props, part) => {
+    const ls = wrapText(name, perLine, max);
+    ls.forEach((t, i) => text(uid, x, y + (i - (ls.length - 1) / 2) * gap, t, props, part));
+  };
+  // 接続線（記号の背面）
+  for (const n of nodes) {
+    const kids = visibleChildren(n), { x, y } = pos.get(n.uid);
+    if (!kids.length) continue;
+    if (loneTransferIn(n)) { const c = pos.get(kids[0].uid); line(n.uid, x, y + NODE_H, c.x, c.y + 5); continue; }
+    line(n.uid, x, y + NODE_H, x, y + GATE_Y - 24);
+    line(n.uid, x, y + GATE_Y + 24, x, y + BRANCH_Y);
+    const xs = kids.map(c => pos.get(c.uid).x);
+    if (xs.length > 1) line(n.uid, Math.min(...xs), y + BRANCH_Y, Math.max(...xs), y + BRANCH_Y);
+    for (const c of kids) { const p = pos.get(c.uid); line(n.uid, p.x, y + BRANCH_Y, p.x, p.y - 8); }
+  }
+  // OUT（右への横分岐）
+  for (const n of nodes) {
+    if (!n.out_enabled) continue;
+    const { x, y } = pos.get(n.uid), open = visibleChildren(n).length > 0, by = y + (open ? 82 : 157);
+    if (!open) line(n.uid, x, y + (isBranch(n) ? NODE_H : 136), x, by);
+    line(n.uid, x, by, x + 123, by);
+    add('polygon', n.uid, { points:[[x+156,by-42],[x+211,by+60],[x+101,by+60]] }, 'out');
+    text(n.uid, x + 179, by + 27, 'OUT', { size:6, bold:true }, 'out');
+    if (n.link_id) text(n.uid, x + 156, by + 56, '↗', { size:7, bold:true, fill:BLUE }, 'out');
+    label(n.uid, x + 156, by + 41, n.out_name || '移行先を入力', [7, 2, 12], { size:8 }, 'out');
+  }
+  // 事象記号
+  for (const n of nodes) {
+    const { x, y } = pos.get(n.uid), sel = n.uid === selected, u = n.uid;
+    const stroke = sel ? BLUE : INK;
+    const box = { stroke, sw:sel ? 3 : 2, fill:sel ? '#e3f0ff' : n.color || (n.kind === 'TOP' ? '#fff3d8' : '#ffffff') };
+    const prob = py => text(u, x, py, 'P = ' + fmtProb(calcProbability(n), 5), { size:8, fill:'#566273' });
+    if (isBranch(n)) {
+      add('rect', u, { x:x - NODE_W / 2, y, w:NODE_W, h:NODE_H, ...box });
+      label(u, x, y + 25, n.name, [15, 3, 17], { bold:n.kind === 'TOP' });
+      prob(y + NODE_H - 10);
+    } else if (n.kind === 'BASIC') {
+      add('ellipse', u, { cx:x, cy:y + 56, rx:72, ry:48, ...box });
+      label(u, x, y + 56, n.name, [11, 3, 15], { size:9 });
+      prob(y + 126);
+    } else if (n.kind === 'UNDEVELOPED') {
+      add('polygon', u, { points:[[x,y+5],[x+92,y+59],[x,y+113],[x-92,y+59]], ...box });
+      label(u, x, y + 59, n.name, [8, 3, 15], { size:9 });
+      prob(y + 126);
+    } else if (n.kind === 'HOUSE') {
+      add('polygon', u, { points:[[x,y+5],[x+78,y+38],[x+78,y+111],[x-78,y+111],[x-78,y+38]], ...box });
+      label(u, x, y + 73, n.name, [12, 3, 16], { size:9 });
+    } else {
+      add('polygon', u, { points:[[x,y+8],[x+58,y+110],[x-58,y+110]], ...box });
+      if (n.kind === 'TRANSFER_OUT') line(u, x + 48, y + 92, x + 66, y + 92, { stroke });
+      text(u, x + 26, y + 77, n.kind === 'TRANSFER_IN' ? 'IN' : 'OUT', { size:6, bold:true });
+      if (n.link_id) text(u, x + 2, y + 106, '↗', { size:7, bold:true, fill:BLUE });
+      label(u, x, y + 88, n.name, [7, 2, 12], { size:8 });
+    }
+    if (n.memo) {
+      // 子がある事象では±の左隣に置く
+      const mx = x + NODE_W / 2 - (n.children.length ? 18 : 1), my = y - (n.children.length ? 10 : 0);
+      add('rect', u, { x:mx - 12, y:my - 9, w:24, h:18, fill:'#fff8d5', stroke:'#ad8b3c', sw:1 }, 'comment');
+      text(u, mx, my, 'C', { size:9, bold:true }, 'comment');
+    }
+    if (visibleChildren(n).length && !loneTransferIn(n)) {
+      const gy = y + GATE_Y;
+      if (n.gate === 'NONE') add('rect', u, { x:x - 20, y:gy - 15, w:40, h:30, stroke });
+      else add('polygon', u, { points:gatePoints(n.gate, x, gy), stroke });
+      if (n.gate === 'CONSTRAINT') {
+        line(u, x + 25, gy, x + 37, gy);
+        add('ellipse', u, { cx:x + 57, cy:gy, rx:20, ry:12 });
+        text(u, x + 57, gy, '条件', { size:8 });
+      }
+    }
+  }
+  return { items, pos, width, height };
+}
+
+/* ===== 3. 出力 ======================================================= */
+const SVGNS = 'http://www.w3.org/2000/svg';
+const fx = v => String(Math.round(v * 100) / 100);
+function svgNode(name, attrs, parent) {
+  const el = document.createElementNS(SVGNS, name);
+  for (const k in attrs) el.setAttribute(k, attrs[k]);
+  if (parent) parent.append(el);
+  return el;
+}
+function drawItem(parent, p) {
+  // Officeは dominant-baseline を無視するため、文字の縦位置はベースラインで指定する
+  if (p.shape === 'text') {
+    const t = svgNode('text', { x:fx(p.x), y:fx(p.y + (p.size + 3) * .35), 'text-anchor':'middle',
+      'font-family':'Yu Gothic UI, Meiryo, sans-serif', 'font-size':p.size + 3, 'font-weight':p.bold ? 'bold' : 'normal', fill:p.fill }, parent);
+    t.textContent = p.text;
+    return t;
+  }
+  const s = { stroke:p.stroke, 'stroke-width':p.sw };
+  if (p.shape === 'line') return svgNode('line', { ...s, x1:fx(p.x1), y1:fx(p.y1), x2:fx(p.x2), y2:fx(p.y2) }, parent);
+  s.fill = p.fill;
+  if (p.shape === 'rect') return svgNode('rect', { ...s, x:fx(p.x), y:fx(p.y), width:fx(p.w), height:fx(p.h) }, parent);
+  if (p.shape === 'ellipse') return svgNode('ellipse', { ...s, cx:fx(p.cx), cy:fx(p.cy), rx:p.rx, ry:p.ry }, parent);
+  return svgNode('polygon', { ...s, points:p.points.map(q => q.map(fx).join(',')).join(' '), 'stroke-linejoin':'round' }, parent);
+}
+// XMLで使えない制御文字を除く
+const cleanXml = s => String(s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '').toWellFormed();
+
+function makeSvg(root) {
+  const { items, width, height } = buildScene(root);
+  const svg = svgNode('svg', { version:'1.1', width, height, viewBox:`0 0 ${width} ${height}` });
+  svgNode('rect', { x:0, y:0, width, height, fill:'#ffffff' }, svg);
+  for (const p of items) drawItem(svg, p.shape === 'text' ? { ...p, text:cleanXml(p.text) } : p);
+  return '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(svg);
+}
+
+/** 図を16:9の1スライドに収めたslide1.xml。記号・線・文字は個別に編集できる。 */
+function makeSlideXml(root) {
+  const { items, width, height } = buildScene(root);
+  const SW = 12192000, SH = 6858000;
+  const k = Math.min((SW - 700000) / width, (SH - 584000) / height);
+  const ox = (SW - width * k) / 2, oy = (SH - height * k) / 2;
+  const X = v => Math.round(ox + v * k), Y = v => Math.round(oy + v * k), L = v => Math.max(1, Math.round(Math.abs(v) * k));
+  const esc = s => cleanXml(s).replace(/[&<>"]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
+  const solid = c => `<a:solidFill><a:srgbClr val="${c.slice(1).toUpperCase()}"/></a:solidFill>`;
+  const xfrm = (x, y, w, h, flip = '') => `<a:xfrm${flip}><a:off x="${x}" y="${y}"/><a:ext cx="${Math.max(1, w)}" cy="${Math.max(1, h)}"/></a:xfrm>`;
+  const geom = n => `<a:prstGeom prst="${n}"><a:avLst/></a:prstGeom>`;
+  const ln = p => `<a:ln w="${Math.max(3000, L(p.sw))}">${solid(p.stroke)}</a:ln>`;
+  let id = 2;
+  const sp = (name, body, tx = '', attr = '') => `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="FTA ${name} ${id++}"/><p:cNvSpPr${attr}/><p:nvPr/></p:nvSpPr><p:spPr>${body}</p:spPr>${tx}</p:sp>`;
+  const draw = {
+    line(p) {
+      const [x1, y1, x2, y2] = [X(p.x1), Y(p.y1), X(p.x2), Y(p.y2)];
+      const flip = (x2 < x1 ? ' flipH="1"' : '') + (y2 < y1 ? ' flipV="1"' : '');
+      return `<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="${id}" name="FTA connector ${id++}"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr>` +
+        xfrm(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1), flip) + geom('line') + ln(p) + '</p:spPr></p:cxnSp>';
+    },
+    rect:p => sp('rect', xfrm(X(p.x), Y(p.y), L(p.w), L(p.h)) + geom('rect') + solid(p.fill) + ln(p)),
+    ellipse:p => sp('ellipse', xfrm(X(p.cx - p.rx), Y(p.cy - p.ry), L(2 * p.rx), L(2 * p.ry)) + geom('ellipse') + solid(p.fill) + ln(p)),
+    polygon(p) {
+      const xs = p.points.map(q => X(q[0])), ys = p.points.map(q => Y(q[1]));
+      const x0 = Math.min(...xs), y0 = Math.min(...ys), w = Math.max(1, Math.max(...xs) - x0), h = Math.max(1, Math.max(...ys) - y0);
+      const pts = xs.map((x, i) => { const t = i ? 'lnTo' : 'moveTo'; return `<a:${t}><a:pt x="${x - x0}" y="${ys[i] - y0}"/></a:${t}>`; }).join('');
+      return sp('polygon', xfrm(x0, y0, w, h) + `<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/><a:rect l="0" t="0" r="${w}" b="${h}"/>` +
+        `<a:pathLst><a:path w="${w}" h="${h}">${pts}<a:close/></a:path></a:pathLst></a:custGeom>` + solid(p.fill) + ln(p));
+    },
+    text(p) {
+      const w = L(210), h = Math.max(L(22), 100000), sz = Math.max(100, Math.round(p.size * k / 127));
+      return sp('label', xfrm(X(p.x) - Math.floor(w / 2), Y(p.y) - Math.floor(h / 2), w, h) + geom('rect') + '<a:noFill/><a:ln><a:noFill/></a:ln>',
+        '<p:txBody><a:bodyPr anchor="ctr" wrap="none" lIns="0" rIns="0" tIns="0" bIns="0"/><a:lstStyle/><a:p><a:pPr algn="ctr"/><a:r>' +
+        `<a:rPr lang="ja-JP" sz="${sz}" b="${p.bold ? 1 : 0}">${solid(p.fill)}<a:latin typeface="Yu Gothic UI"/></a:rPr><a:t>${esc(p.text)}</a:t></a:r>` +
+        '<a:endParaRPr lang="ja-JP"/></a:p></p:txBody>', ' txBox="1"');
+    },
+  };
+  const body = [['line'], ['rect', 'ellipse', 'polygon'], ['text']]
+    .map(g => items.filter(p => g.includes(p.shape)).map(p => draw[p.shape](p)).join('')).join('');
+  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"' +
+    ' xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+    '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>' + body +
+    '</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>';
+}
+/** 雛形ZIP（ファイル末尾に埋め込み）の slide1.xml を差し替えてPPTXを作る。 */
+async function makePptx(root) {
+  const src = Uint8Array.from(atob(document.getElementById('pptx-template').textContent.trim()), c => c.charCodeAt(0));
+  const v = new DataView(src.buffer), files = [];
+  const end = src.length - 22;                                  // 雛形はコメントなしのZIP
+  let at = v.getUint32(end + 16, true);
+  for (let i = v.getUint16(end + 10, true); i > 0; i--) {
+    const [size, nameLen, extra, comment, head] = [v.getUint32(at + 20, true), v.getUint16(at + 28, true), v.getUint16(at + 30, true), v.getUint16(at + 32, true), v.getUint32(at + 42, true)];
+    const name = new TextDecoder().decode(src.subarray(at + 46, at + 46 + nameLen));
+    const start = head + 30 + v.getUint16(head + 26, true) + v.getUint16(head + 28, true);
+    files.push(name === 'ppt/slides/slide1.xml'
+      ? await deflated(name, new TextEncoder().encode(makeSlideXml(root)))
+      : { name, data:src.subarray(start, start + size), crc:v.getUint32(at + 16, true), size:v.getUint32(at + 24, true) });
+    at += 46 + nameLen + extra + comment;
+  }
+  return zip(files);
+}
+async function deflated(name, bytes) {
+  const data = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());
+  return { name, data, crc:crc32(bytes), size:bytes.length };
+}
+function crc32(bytes) {
+  let c = -1;
+  for (const b of bytes) { c ^= b; for (let i = 0; i < 8; i++) c = c >>> 1 ^ (c & 1 ? 0xEDB88320 : 0); }
+  return ~c >>> 0;
+}
+function zip(files) {
+  const parts = [], dir = [];
+  let offset = 0, dirSize = 0;
+  for (const f of files) {
+    const name = new TextEncoder().encode(f.name);
+    const common = new DataView(new ArrayBuffer(26));            // 局所・中央ヘッダー共通部
+    [[0, 20], [4, 8], [8, 0x21]].forEach(([o, x]) => common.setUint16(o, x, true));
+    [[10, f.crc], [14, f.data.length], [18, f.size]].forEach(([o, x]) => common.setUint32(o, x, true));
+    common.setUint16(22, name.length, true);
+    parts.push(new Uint8Array([80, 75, 3, 4]), common, name, f.data);
+    const tail = new DataView(new ArrayBuffer(14));
+    tail.setUint32(10, offset, true);
+    dir.push(new Uint8Array([80, 75, 1, 2, 20, 0]), common, tail, name);
+    offset += 30 + name.length + f.data.length;
+    dirSize += 46 + name.length;
+  }
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, dirSize, true); end.setUint32(16, offset, true);
+  return new Blob([...parts, ...dir, end]);
+}
+function makeCsv(root) {
+  const rows = [['ID','親ID','階層','事象名','事象種別','論理ゲート','入力発生確率','計算発生確率','備考']];
+  for (const { node:n, parent, depth } of walk(root)) {
+    const p = calcProbability(n);
+    rows.push([n.uid, parent?.uid ?? '', depth, n.name, n.kind, n.gate, n.kind === 'BASIC' ? n.probability : '', Number.isNaN(p) ? '未定義' : p, n.memo]);
+  }
+  const cell = v => /[",\r\n]/.test(v) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
+  return '\ufeff' + rows.map(r => r.map(cell).join(',') + '\r\n').join('');
+}
+
+/* ===== 4. 状態と履歴 ================================================= */
+/* タブ: 通常 {id,name,root,history,redo} ／ 参照 {id,name,viewUid,viewOf}
+   参照タブは事象のIDだけを持ち、表示のたびに元の木から探す。よって同期処理は不要。 */
+let host = null;                                                // Excel連携（6章）。単体で使うときは null
+const app = { pages:[], active:0, zoom:1, dirty:false, file:null, fileName:'', clipboard:null };
+function newPage(name, props) {
+  return { id:newId(), name, sel:null, closed:new Set(), scroll:[0, 0], history:[], redo:[], ...props };
+}
+const page = () => app.pages[app.active];
+const isView = p => !!p.viewUid;
+const mainPages = () => app.pages.filter(p => !isView(p));
+function locate(uid) {
+  for (const p of mainPages()) { const hit = find(p.root, uid); if (hit) return { page:p, ...hit }; }
+  return null;
+}
+const rootOf = p => isView(p) ? locate(p.viewUid)?.node ?? null : p.root;
+const ownerOf = p => isView(p) ? locate(p.viewUid)?.page ?? app.pages.find(q => q.id === p.viewOf) : p;
+const root = () => rootOf(page());
+const selectedUid = () => find(root(), page().sel) ? page().sel : root().uid;
+const get = uid => find(root(), uid);
+
+/** 変更前の木を記録する。複数タブに及ぶ操作は同じ記録を全タブの履歴に積み、一緒に戻す。 */
+function snapshot(pageIds = []) {
+  const ids = new Set([...pageIds, ownerOf(page()).id]), entry = capture(ids);
+  for (const p of mainPages()) {
+    if (!ids.has(p.id)) continue;
+    while (p.redo.length) dropEntry(p.redo.at(-1), 'redo');
+    p.history.push(entry);
+    if (p.history.length > 80) dropEntry(p.history[0], 'history');
+  }
+  app.dirty = true;
+}
+function capture(ids) {
+  return new Map(mainPages().filter(p => ids.has(p.id)).map(p => [p.id, structuredClone(p.root)]));
+}
+/** 記録と、それを経ないと到達できない記録を、関係する全タブから捨てる。 */
+function dropEntry(entry, key) {
+  for (const p of mainPages()) {
+    const i = p[key].indexOf(entry);
+    if (i < 0) continue;
+    for (const old of p[key].splice(0, i + 1)) if (old !== entry && old.size > 1) dropEntry(old, key);
+  }
+}
+function stepHistory(from, to, action) {
+  const owner = ownerOf(page()), entry = owner?.[from].at(-1);
+  if (!entry) return setStatus(`「${action}」できる操作はありません。`);
+  const pages = mainPages().filter(p => entry.has(p.id));
+  const blocked = pages.filter(p => p[from].at(-1) !== entry);
+  if (blocked.length) return message(action, `この操作は複数のタブにまたがっています。\n先に次のタブで、後から行った操作を「${action}」してください。\n\n` + blocked.map(p => p.name).join('\n'));
+  const inverse = capture(new Set(entry.keys()));
+  for (const p of pages) { p[from].pop(); p[to].push(inverse); p.root = entry.get(p.id); }
+  pruneLinks();
+  app.dirty = true;
+  if (!root()) app.active = app.pages.indexOf(owner);           // 表示中の枝自体がなくなった
+  render();
+  if (pages.length > 1) setStatus(`${action}: ${pages.map(p => p.name).join('、')} をまとめて反映しました。`);
+}
+const undo = () => stepHistory('history', 'redo', '元に戻す');
+const redo = () => stepHistory('redo', 'history', 'やり直し');
+
+function linkPages(linkIds) {
+  const ids = new Set(linkIds);
+  ids.delete('');
+  return mainPages().filter(p => Array.from(walk(p.root)).some(h => ids.has(h.node.link_id))).map(p => p.id);
+}
+/** 相手のいないIN/OUTリンクを消す。 */
+function pruneLinks() {
+  const ends = new Map();
+  for (const p of mainPages()) for (const { node:n } of walk(p.root)) {
+    if (!n.link_id) continue;
+    if (!canHoldLink(n)) n.link_id = '';
+    else ends.set(n.link_id, [...ends.get(n.link_id) ?? [], n]);
+  }
+  for (const nodes of ends.values()) if (nodes.length < 2) nodes[0].link_id = '';
+}
+/** モデル変更の共通入口: 記録 → 変更 → リンク整理 → 再描画。 */
+function change(fn, { pages = [], select } = {}) {
+  snapshot(pages);
+  fn();
+  pruneLinks();
+  if (select) page().sel = select;
+  render();
+}
+
+/* --- 事象の編集 --- */
+function quickAdd(uid, kind) {
+  const n = get(uid)?.node;
+  if (!n || isTransfer(n)) return;
+  const child = makeEvent({ kind, gate:kind === 'INTERMEDIATE' ? 'OR' : 'NONE', name:'新しい' + KINDS[kind] });
+  change(() => {
+    if (!isBranch(n)) n.kind = 'INTERMEDIATE';
+    if (n.gate === 'NONE') n.gate = 'OR';
+    n.collapsed = false;
+    n.children.push(child);
+  }, { select:child.uid });
+  setStatus('事象を追加しました。ダブルクリックで名称・確率を編集できます。');
+}
+async function addIn(uid) {
+  const name = await askText('IN記号', 'IN記号の文章', '移行元を入力');
+  const n = get(uid)?.node;
+  if (name === null || !n) return;
+  const child = makeEvent({ kind:'TRANSFER_IN', name:cut(name, 500) || '移行元を入力' });
+  change(() => {
+    if (!isBranch(n)) { n.kind = 'INTERMEDIATE'; n.gate = 'NONE'; }
+    if (n.children.length && n.gate === 'NONE') n.gate = 'OR';  // INが1個だけならゲート不要
+    n.collapsed = false;
+    n.children.push(child);
+  }, { select:child.uid });
+}
+async function addChildDialog() {
+  const n = get(selectedUid()).node;
+  if (!isBranch(n)) return message('追加できません', 'この事象には子事象を追加できません。\n図上の「＋基本」「＋事象」なら自動的に展開事象へ変換します。');
+  if (n.gate === 'NONE' && n.children.length) return message('ゲートを指定', '子事象を2個以上追加するには、ANDまたはORゲートを指定してください。');
+  const r = await eventDialog(makeEvent({ name:'新しい基本事象' }), '子事象を追加');
+  if (r) change(() => { n.collapsed = false; n.children.push(r); }, { select:r.uid });
+}
+async function editEvent(uid) {
+  const n = get(uid)?.node;
+  if (!n) return;
+  const r = await eventDialog(n, '事象の編集');
+  if (!r || ['name','kind','gate','probability','memo'].every(k => r[k] === n[k])) return;
+  change(() => Object.assign(n, r), { pages:r.kind === n.kind ? [] : linkPages([n.link_id]) });
+}
+function rename(uid, value) {
+  const n = get(uid)?.node, name = cut(value.trim(), 500);
+  if (!n || name === n.name) return;
+  if (!name) return message('事象名', '事象名を入力してください。');
+  change(() => { n.name = name; }, { select:uid });
+}
+function setGate(uid, gate) {
+  const n = get(uid)?.node;
+  if (n && !isTransfer(n) && n.gate !== gate) change(() => { if (!isBranch(n)) n.kind = 'INTERMEDIATE'; n.gate = gate; });
+}
+function setKind(uid, kind) {
+  const { node:n, parent } = get(uid) ?? {};
+  if (!n || n.kind === 'TOP' || n.kind === kind) return;
+  if (n.children.length && kind !== 'INTERMEDIATE') return message('変更できません', '子事象があるため、先に子事象を削除してください。');
+  change(() => { n.kind = kind; if (!isBranch(n)) n.gate = 'NONE'; }, { pages:linkPages([n.link_id]) });
+}
+async function deleteEvent(uid) {
+  const { node:n, parent } = get(uid) ?? {};
+  if (!n) return;
+  if (!parent) return message('削除できません', 'このタブの先頭の事象は削除できません。');
+  const inside = Array.from(walk(n), h => h.node), ids = new Set(inside.map(x => x.uid));
+  if (app.pages.some(p => ids.has(p.viewUid))) return message('削除できません', 'この枝を参照する別タブがあります。先に参照タブを閉じてください。');
+  if (await ask('削除確認', `「${shortText(n.name, 60)}」とその配下をすべて削除しますか？`, [['ok', '削除']]) !== 'ok') return;
+  change(() => parent.children.splice(parent.children.indexOf(n), 1), { pages:linkPages(inside.map(x => x.link_id)), select:parent.uid });
+}
+function moveSibling(delta) {
+  const { node:n, parent } = get(selectedUid());
+  if (!parent) return;
+  const c = parent.children, i = c.indexOf(n), j = i + delta;
+  if (c[j]) change(() => { [c[i], c[j]] = [c[j], c[i]]; });
+}
+function toggleFold(uid) {
+  const n = get(uid)?.node;
+  if (!n?.children.length) return;
+  change(() => { n.collapsed = !n.collapsed; });
+  setStatus((n.collapsed ? '折りたたみ: ' : '展開: ') + n.name);
+}
+async function editColor(uid) {
+  const n = get(uid)?.node;
+  if (!n) return;
+  const input = h('input', { type:'color', value:n.color || '#ffffff' });
+  const r = await ask('事象の塗りつぶし色', h('label', {}, '色', input), [['reset', '色を初期化'], ['ok', '決定']]);
+  const color = r === 'ok' ? input.value : r === 'reset' ? '' : n.color;
+  if (color !== n.color) change(() => { n.color = color; });
+}
+async function editComment(uid) {
+  const n = get(uid)?.node;
+  if (!n) return;
+  const area = h('textarea', { rows:9, maxLength:10000, value:n.memo });
+  if (await ask('コメント：' + shortText(n.name, 28), area, [['ok', '保存']]) === 'ok' && area.value !== n.memo) change(() => { n.memo = area.value; });
+}
+
+/* --- 枝の移動・複製 --- */
+function attachError(source, target, moving) {
+  if (!target) return '貼り付け先が見つかりません。';
+  if (isTransfer(target)) return 'IN/OUT記号の下には事象を追加できません。';
+  if (moving && find(source, target.uid)) return '事象を自分自身または子孫の下には移動できません。';
+  return '';
+}
+function attach(target, branch) {
+  if (!isBranch(target)) { target.kind = 'INTERMEDIATE'; target.gate = 'OR'; }
+  if (target.gate === 'NONE' && target.children.length) target.gate = 'OR';
+  target.collapsed = false;
+  target.children.push(branch);
+}
+/** source を targetUid（表示中のタブ）の下へ移動または複製する。 */
+function transplant(source, targetUid, copy) {
+  const target = get(targetUid)?.node, from = copy ? null : locate(source.uid);
+  const err = !copy && !from?.parent ? '切り取り元の事象が見つかりません。' : attachError(source, target, !copy);
+  if (err) { message('移動・貼り付けできません', err); return false; }
+  let branch = source;
+  if (copy) {                                                   // 複製ではIDを再発行し、リンクは引き継がない
+    branch = structuredClone(source);
+    for (const { node:n } of walk(branch)) { n.uid = newId(); n.link_id = ''; }
+  }
+  change(() => {
+    if (from) from.parent.children.splice(from.parent.children.indexOf(source), 1);
+    attach(target, branch);
+  }, { pages:from ? [from.page.id] : [], select:branch.uid });
+  setStatus(`${copy ? '複製' : '移動'}しました: ${shortText(branch.name, 30)} → ${shortText(target.name, 30)}`);
+  return true;
+}
+function clip(mode) {
+  const { node:n, parent } = get(selectedUid());
+  if (!parent) return setStatus('このタブの先頭の事象は、切り取り・コピーできません。');
+  app.clipboard = { mode, uid:n.uid, data:structuredClone(n) };
+  setStatus(`${mode === 'cut' ? '切り取り指定' : 'コピーしました'}: ${n.name}（子事象を含む）。貼り付け先を選んで Ctrl+V。`);
+}
+function paste() {
+  const c = app.clipboard;
+  if (!c) return setStatus('コピーまたは切り取りした事象がありません。');
+  if (c.mode === 'copy') return void transplant(c.data, selectedUid(), true);
+  const src = locate(c.uid);
+  if (transplant(src?.node ?? c.data, selectedUid(), false)) app.clipboard = null;
+}
+
+/* --- IN/OUT --- */
+async function toggleOut(uid) {
+  const n = get(uid)?.node;
+  if (!n) return;
+  if (n.out_enabled) return change(() => { n.out_enabled = false; }, { pages:linkPages([n.link_id]) });
+  const name = await askText('OUT記号', 'OUT記号の文章', n.out_name);
+  if (name !== null) change(() => { n.out_enabled = true; n.out_name = cut(name, 500); });
+}
+async function editOutName(uid) {
+  const n = get(uid)?.node, name = n && await askText('OUT記号の文章', 'OUT記号の文章', n.out_name);
+  if (n && name !== null && name !== n.out_name) change(() => { n.out_name = cut(name, 500); });
+}
+async function editInName(uid) {
+  const n = get(uid)?.node, name = n && await askText('移行記号の文章', '記号の文章', n.name);
+  if (n && name) rename(uid, name);
+}
+function linkCandidates(uid) {
+  const wantOut = get(uid)?.node.kind === 'TRANSFER_IN', list = [];
+  for (const p of mainPages()) for (const { node:n } of walk(p.root))
+    if (n.uid !== uid && (wantOut ? n.out_enabled : n.kind === 'TRANSFER_IN')) list.push({ page:p, node:n });
+  return list;
+}
+async function linkDialog(uid) {
+  const n = get(uid)?.node;
+  if (!n) return;
+  if (n.kind !== 'TRANSFER_IN' && !n.out_enabled) return message('IN/OUT紐付け', '先に「＋OUT」または「＋IN」を作成してください。');
+  const list = linkCandidates(uid);
+  if (!list.length) return message('IN/OUT紐付け', '対応するINまたはOUT記号がありません。別タブに作成してください。');
+  const wantOut = n.kind === 'TRANSFER_IN';
+  const sel = h('select', { size:10 }, ...list.map((c, i) => h('option', { value:i },
+    `${c.page.name}  /  ${wantOut ? 'OUT' : 'IN'}  /  ${shortText(wantOut ? c.node.out_name || c.node.name : c.node.name, 48)}${c.node.link_id ? '（紐付け済み）' : ''}`)));
+  sel.selectedIndex = Math.max(0, list.findIndex(c => n.link_id && c.node.link_id === n.link_id));
+  sel.ondblclick = () => sel.form.requestSubmit();
+  if (await ask('IN ↔ OUT を紐付け', h('div', {}, h('p', {}, 'リンク先の記号を選択してください（タブをまたいで設定できます）。'), sel), [['ok', '紐付け']]) !== 'ok') return;
+  link(n, list[sel.selectedIndex].node);
+}
+function link(a, b) {
+  const old = [a.link_id, b.link_id].filter(Boolean), pages = [locate(a.uid), locate(b.uid)].map(x => x.page);
+  change(() => {
+    for (const p of mainPages()) for (const { node:n } of walk(p.root)) if (old.includes(n.link_id)) n.link_id = '';
+    a.link_id = b.link_id = newId();
+  }, { pages:[...pages.map(p => p.id), ...linkPages(old)] });
+  setStatus(`紐付け完了: ${pages[0].name} ↔ ${pages[1].name}`);
+}
+function unlink(uid) {
+  const n = get(uid)?.node;
+  if (n?.link_id) change(() => { n.link_id = ''; }, { pages:linkPages([n.link_id]) });
+}
+function jumpLink(uid) {
+  const n = get(uid)?.node;
+  if (!n?.link_id) return message('移行リンク', 'まだIN/OUTが紐付いていません。\nIN/OUT記号をクリックし「⇄ 紐付け」を選択してください。');
+  for (const p of mainPages()) for (const { node:o } of walk(p.root))
+    if (o.uid !== uid && o.link_id === n.link_id) { switchPage(app.pages.indexOf(p)); return reveal(o.uid, true); }
+}
+
+/* --- タブ --- */
+function switchPage(i) {
+  if (i === app.active || !app.pages[i]) return;
+  if (!rootOf(app.pages[i])) {
+    return void ask('参照先がありません', '元の事象が見つからないため表示できません。この参照タブを閉じますか？', [['ok', 'タブを閉じる']])
+      .then(r => { if (r === 'ok') removePages(new Set([app.pages[i]])); });
+  }
+  page().scroll = [ui.canvas.scrollLeft, ui.canvas.scrollTop];
+  app.active = i;
+  render();
+  ui.canvas.scrollTo(...page().scroll);
+}
+async function addPage() {
+  const name = await askText('FTAタブを追加', 'タブ名', `FTA ${app.pages.length + 1}`);
+  if (!name) return;
+  app.pages.push(newPage(cut(name, 80), { root:newRoot() }));
+  app.dirty = true;
+  switchPage(app.pages.length - 1);
+}
+async function renamePage() {
+  const p = page(), name = await askText('タブ名を変更', 'タブ名', p.name);
+  if (name && name !== p.name) { p.name = cut(name, 80); app.dirty = true; render(); }
+}
+async function deletePage() {
+  const p = page();
+  if (!isView(p) && mainPages().length === 1) return message('タブ削除', '最低1つのFTAタブが必要です。');
+  const text = isView(p) ? `「${p.name}」の表示タブを閉じますか？\n元の事象データは削除されません。`
+    : `「${p.name}」と事象を削除しますか？\nこのFTAを参照する表示タブも閉じます。\nこの操作は元に戻せません。`;
+  if (await ask('タブ削除', text, [['ok', isView(p) ? '閉じる' : '削除']]) !== 'ok') return;
+  removePages(new Set([p, ...app.pages.filter(q => isView(q) && ownerOf(q) === p)]));
+}
+function removePages(gone) {
+  const current = page();
+  // 削除するFTAにまたがる記録は、片側だけ戻すと枝が失われるため捨てる
+  for (const p of mainPages()) for (const key of ['history', 'redo'])
+    for (const e of [...p[key]]) if (e.size > 1 && [...gone].some(g => e.has(g.id))) dropEntry(e, key);
+  app.pages = app.pages.filter(p => !gone.has(p));
+  app.active = Math.max(0, app.pages.includes(current) ? app.pages.indexOf(current) : Math.min(app.active, app.pages.length - 1));
+  if (!root()) app.active = app.pages.findIndex(p => !isView(p));
+  pruneLinks();
+  app.dirty = true;
+  render();
+}
+function openSubtree(uid) {
+  const n = get(uid)?.node;
+  if (!n) return;
+  let i = app.pages.findIndex(p => p.viewUid === uid);
+  if (i < 0) {
+    app.pages.push(newPage('↳ ' + shortText(n.name, 27), { viewUid:uid, viewOf:ownerOf(page()).id }));
+    app.dirty = true;
+    i = app.pages.length - 1;
+  }
+  switchPage(i);
+  setStatus('同じ事象データの別表示です。変更は元のFTAにも反映されます。');
+}
+
+/* --- ファイル --- */
+function serialize() {
+  const pages = app.pages.filter(rootOf);
+  const d = new Date(), local = new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+  return JSON.stringify({ format:'FTA-Editor', version:3, saved_at:local, active_page:Math.max(0, pages.indexOf(page())),
+    root:mainPages()[0].root,
+    pages:pages.map(p => isView(p) ? { id:p.id, name:p.name, view_of:ownerOf(p).id, view_uid:p.viewUid } : { id:p.id, name:p.name, root:p.root }) }, null, 2);
+}
+function deserialize(json) {
+  const data = JSON.parse(json);
+  if (!data || typeof data !== 'object') throw new Error('FTAのデータではありません。');
+  const raw = Array.isArray(data.pages) ? data.pages : [{ name:'FTA 1', root:data.root ?? data }];
+  const ids = new Set(), pageIds = new Set();
+  let pages = raw.map((item, i) => {
+    if (!item || typeof item !== 'object') throw new Error('タブのデータが不正です。');
+    let id = String(item.id ?? newId());
+    if (pageIds.has(id)) id = newId();
+    pageIds.add(id);
+    const name = cut(item.name ?? `FTA ${i + 1}`, 80);
+    if (item.view_of) return newPage(name, { id, viewUid:String(item.view_uid ?? ''), viewOf:String(item.view_of) });
+    const root = parseEvent(item.root, ids);
+    if (root.kind !== 'TOP') throw new Error('ルート事象はトップ事象である必要があります。');
+    return newPage(name, { id, root });
+  });
+  const ok = p => p.root || pages.some(q => q.root && find(q.root, p.viewUid));
+  const dropped = pages.filter(p => !ok(p)).map(p => p.name);
+  const current = pages[Math.trunc(Number(data.active_page))];
+  pages = pages.filter(ok);
+  if (!pages.length) throw new Error('FTAタブがありません。');
+  return { pages, active:Math.max(0, pages.indexOf(current)), dropped };
+}
+function resetTo(pages, active = 0, file = null, fileName = '') {
+  Object.assign(app, { pages, active, file, fileName, dirty:false, clipboard:null });
+  pruneLinks();
+  render();
+  ui.canvas.scrollTo(0, 0);
+  host?.replaced();
+}
+async function confirmDiscard() {
+  if (host) return await ask('FTAの置き換え', 'このブックに保存されているFTAをすべて置き換えます。\nこの操作は元に戻せません。', [['ok', '置き換える']]) === 'ok';
+  if (!app.dirty) return true;
+  const r = await ask('未保存の変更', '変更を保存してから続行しますか？', [['discard', '保存しない'], ['ok', '保存する']]);
+  return r === 'ok' ? saveFile() : r === 'discard';
+}
+async function newFile() {
+  if (await confirmDiscard()) resetTo([newPage('FTA 1', { root:newRoot() })]);
+}
+async function openFile() {
+  if (!await confirmDiscard()) return;
+  try {
+    let handle = null, file;
+    if (window.showOpenFilePicker && !host) {
+      [handle] = await showOpenFilePicker({ types:[{ description:'FTA JSON', accept:{ 'application/json':['.json'] } }] });
+      file = await handle.getFile();
+    } else {
+      file = await new Promise(done => { const i = h('input', { type:'file', accept:'.json' }); i.onchange = () => done(i.files[0]); i.click(); });
+    }
+    const { pages, active, dropped } = deserialize(await file.text());
+    resetTo(pages, active, handle, file.name);
+    if (dropped.length) message('参照タブを省略しました', '元の事象が見つからない参照タブを除いて開きました。\n元のFTAのデータはそのまま残っています。\n\n' + dropped.join('\n'));
+  } catch (e) { if (e.name !== 'AbortError') message('読込エラー', e.message); }
+}
+const TYPES = { json:['FTA JSON', 'application/json'], svg:['SVG画像', 'image/svg+xml'], csv:['CSV', 'text/csv'],
+                pptx:['PowerPoint', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'] };
+const baseName = () => (app.fileName.replace(/\.json$/i, '') || page().name).replace(/[\\/:*?"<>|]/g, '_');
+/** 保存先を選んで書き込む。選択画面が使えないブラウザではダウンロードにする。中止ならnull。 */
+async function writeFile(ext, make, handle = null) {
+  const [description, mime] = TYPES[ext];
+  let name = baseName() + '.' + ext;
+  try {
+    if (!handle && window.showSaveFilePicker) {
+      try {
+        handle = await showSaveFilePicker({ suggestedName:name, types:[{ description, accept:{ [mime]:['.' + ext] } }] });
+      } catch (e) { if (e.name === 'AbortError' || !host) throw e; }  // Excel内で選択画面が使えなければダウンロード
+    }
+    const blob = new Blob([await make()], { type:mime });
+    if (handle) {
+      const w = await handle.createWritable();
+      await w.write(blob);
+      await w.close();
+      name = handle.name;
+    } else {
+      const a = h('a', { href:URL.createObjectURL(blob), download:name });
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    }
+    return { handle, name };
+  } catch (e) {
+    if (e.name !== 'AbortError') message('保存エラー', `保存できませんでした。\n${e.message}`);
+    return null;
+  }
+}
+async function saveFile(saveAs = false) {
+  if (host && !saveAs) return host.save();
+  const r = await writeFile('json', serialize, saveAs ? null : app.file);
+  if (!r) return false;
+  if (host) { setStatus('ファイルに書き出しました: ' + r.name); return true; }
+  Object.assign(app, { file:r.handle, fileName:r.name, dirty:false });
+  render();
+  setStatus('保存しました: ' + r.name);
+  return true;
+}
+async function exportAs(ext) {
+  const target = root(), r = await writeFile(ext, () => ({ svg:makeSvg, pptx:makePptx, csv:makeCsv }[ext](target)));
+  if (r) setStatus('出力しました: ' + r.name);
+}
+async function loadExample() {
+  if (!await confirmDiscard()) return;
+  const mid = (name, ...children) => makeEvent({ name, kind:'INTERMEDIATE', gate:'OR', children });
+  const basic = (name, probability) => makeEvent({ name, probability });
+  resetTo([newPage('FTA 1', { root:makeEvent({ name:'設備が停止する', kind:'TOP', gate:'OR', children:[
+    mid('電源が供給されない', basic('ブレーカが遮断する', .002), basic('電源ユニットが故障する', .001)),
+    mid('駆動部が動作しない', basic('サーボアンプが故障する', .003), basic('機械的に固着する', .001))] }) })]);
+  app.dirty = true;
+  setStatus('サンプルを読み込みました。確率は説明用の仮の値です。');
+}
+
+/* ===== 5. 画面 ======================================================= */
+const ui = Object.fromEntries(['toolbar','tabbar','tabs','side','sideHead','tree','detail','edge','canvas','zoombar','status']
+  .map(id => [id, document.getElementById(id)]));
+/** 要素を作る。文字は常にテキストとして入る。 */
+function h(tag, props = {}, ...children) {
+  const el = Object.assign(document.createElement(tag), props);
+  el.append(...children);
+  return el;
+}
+const button = (label, onclick, props) => h('button', { type:'button', textContent:label, onclick, ...props });
+const setStatus = text => { ui.status.textContent = text; };
+
+/* --- ダイアログ --- */
+/** 選んだボタンの値を返す。取消は null。buttons の最後が主ボタン（Enter）。 */
+function ask(title, body, buttons = [['ok', 'OK']], { cancel = 'キャンセル', validate } = {}) {
+  closeFloating();
+  return new Promise(done => {
+    const err = h('div', { className:'err' }), form = h('form', { method:'dialog' });
+    const dlg = h('dialog', {}, form);
+    const finish = v => { dlg.close(); dlg.remove(); done(v); };
+    const submit = v => {
+      const e = v === 'ok' && validate?.();
+      if (e) err.textContent = e; else finish(v);
+    };
+    const main = buttons.at(-1)[0];
+    form.append(h('h2', { textContent:title }), typeof body === 'string' ? h('p', {}, body) : body, ...(validate ? [err] : []),
+      h('footer', {}, ...(cancel ? [button(cancel, () => finish(null))] : []),
+        ...buttons.map(([v, label]) => v === main ? h('button', { className:'primary', textContent:label }) : button(label, () => submit(v)))));
+    form.onsubmit = e => { e.preventDefault(); submit(main); };
+    dlg.oncancel = e => { e.preventDefault(); finish(null); };
+    dlg.onkeydown = e => { if (e.key === 'Enter' && e.ctrlKey) form.requestSubmit(); };
+    document.body.append(dlg);
+    dlg.showModal();
+    const first = form.querySelector('input,textarea,select') ?? form.querySelector('.primary');
+    first.focus();
+    if (first.type === 'text') first.select();
+  });
+}
+const message = (title, text) => ask(title, text, [['ok', 'OK']], { cancel:'' });
+async function askText(title, label, value) {
+  const input = h('input', { type:'text', value, maxLength:500 });
+  return await ask(title, h('label', {}, label, input)) === 'ok' ? input.value.trim() : null;
+}
+/** 編集した複製の変更項目だけを返す（新規なら事象全体）。 */
+async function eventDialog(n, title) {
+  const isTop = n.kind === 'TOP', isNew = !locate(n.uid);
+  const options = (map, value) => Object.entries(map).map(([k, v]) => h('option', { value:k, selected:k === value }, v));
+  const name = h('input', { type:'text', value:n.name, maxLength:500 });
+  const kind = h('select', { disabled:isTop }, ...options(Object.fromEntries(Object.entries(KINDS).filter(([k]) => isTop || k !== 'TOP')), n.kind));
+  const gate = h('select', {}, ...options(GATES, n.gate));
+  const prob = h('input', { type:'text', inputMode:'decimal', value:String(n.probability) });
+  const memo = h('textarea', { rows:5, maxLength:10000, value:n.memo });
+  const sync = () => {
+    const b = isBranch({ kind:kind.value });
+    if (!b) gate.value = 'NONE';
+    gate.disabled = !b;
+    prob.disabled = b;
+  };
+  kind.onchange = sync;
+  sync();
+  const p = () => prob.value.trim() === '' ? NaN : Number(prob.value.normalize('NFKC'));
+  const validate = () => {
+    if (!name.value.trim()) return '事象名を入力してください。';
+    if (!isBranch({ kind:kind.value }) && n.children.length) return '子事象があるため終端事象には変更できません。先に子事象を削除してください。';
+    if (gate.value === 'NONE' && n.children.length > 1) return '子事象が2個以上ある場合はAND/ORゲートが必要です。';
+    if (!(p() >= 0 && p() <= 1)) return '発生確率は0～1の数値にしてください。';
+  };
+  const body = h('div', {}, h('label', {}, '事象名', name), h('label', {}, '事象種別', kind), h('label', {}, '論理ゲート', gate),
+    h('label', {}, '発生確率（0～1）', prob), h('label', {}, '備考・根拠', memo));
+  if (await ask(title, body, [['ok', '確定']], { validate }) !== 'ok') return null;
+  const r = { name:name.value.trim(), kind:kind.value, gate:gate.value, probability:p(), memo:memo.value };
+  return isNew ? makeEvent(r) : r;
+}
+
+/* --- メニュー、コメント表示、ホバー操作 --- */
+let menuEl = null, popEl = null, barEl = null, barTimer = 0, menuTimer = 0;
+const closeMenu = () => { menuEl?.remove(); menuEl = null; };
+const hidePop = () => { popEl?.remove(); popEl = null; };
+function hideBar() { clearTimeout(barTimer); const b = barEl; barEl = null; b?.remove(); }
+function closeFloating() { clearTimeout(menuTimer); closeMenu(); hidePop(); hideBar(); }
+function placeAt(el, x, y) {
+  document.body.append(el);
+  el.style.left = Math.max(4, Math.min(x, innerWidth - el.offsetWidth - 4)) + 'px';
+  el.style.top = Math.max(4, Math.min(y, innerHeight - el.offsetHeight - 4)) + 'px';
+}
+/** items: [表示名, 処理 または 下位items] ／ null は区切り線 */
+function openMenu(items, x, y) {
+  closeFloating();
+  menuEl = h('div', { className:'menu' }, ...items.filter(i => i !== false).map(i => i === null ? h('hr')
+    : button(i[0] + (Array.isArray(i[1]) ? '  ▸' : ''), () => { closeMenu(); Array.isArray(i[1]) ? openMenu(i[1], x, y) : i[1](); })));
+  placeAt(menuEl, x + 6, y + 6);
+}
+function transferMenu(uid, isOut, x, y) {
+  const { node:n, parent } = get(uid) ?? {};
+  if (!n) return;
+  const t = isOut || n.kind === 'TRANSFER_OUT' ? 'OUT' : 'IN';
+  openMenu([
+    [`${t}の文章を変更`, () => isOut ? editOutName(uid) : editInName(uid)],
+    ['⇄ 紐付け', () => linkDialog(uid)],
+    !!n.link_id && ['↗ リンク先へ移動', () => jumpLink(uid)],
+    !!n.link_id && ['紐付けを解除', () => unlink(uid)],
+    null,
+    ...(isOut ? [['OUT記号を削除', () => toggleOut(uid)]] : [
+      ['色を変更', () => editColor(uid)], ['コメント', () => editComment(uid)],
+      ['枝を切り取り  Ctrl+X', () => clip('cut')], ['枝をコピー  Ctrl+C', () => clip('copy')],
+      !!parent && [`${t}記号を削除`, () => deleteEvent(uid)]]),
+  ], x, y);
+}
+function eventMenu(uid, x, y) {
+  const { node:n, parent } = get(uid);
+  openMenu([
+    ['この事象以下を別タブで開く', () => openSubtree(uid)], null,
+    !!parent && ['枝を切り取り  Ctrl+X', () => clip('cut')],
+    !!parent && ['枝をコピー  Ctrl+C', () => clip('copy')],
+    ['この事象の下へ貼り付け  Ctrl+V', paste], null,
+    ...COMMON_KINDS.map(([label, k]) => ['＋ ' + label, () => quickAdd(uid, k)]),
+    ['＋ IN（子事象）', () => addIn(uid)],
+    [n.out_enabled ? 'OUTを解除' : '＋ OUT（横分岐）', () => toggleOut(uid)], null,
+    n.kind !== 'TOP' && ['事象記号を変更', Object.entries(KINDS).filter(([k]) => k !== 'TOP').map(([k, v]) => [v, () => setKind(uid, k)])],
+    ...['AND', 'OR', 'CONSTRAINT'].map(g => [`${GATES[g]}へ変更`, () => setGate(uid, g)]), null,
+    n.out_enabled && ['OUTの操作', [
+      ['OUTの文章を変更', () => editOutName(uid)], ['⇄ 紐付け', () => linkDialog(uid)],
+      ['↗ リンク先へ移動', () => jumpLink(uid)], ['紐付けを解除', () => unlink(uid)]]],
+    ['事象の色を変更', () => editColor(uid)], ['コメントを入力', () => editComment(uid)], null,
+    ['事象を編集', () => editEvent(uid)],
+    !!parent && ['事象を削除', () => deleteEvent(uid)],
+  ], x, y);
+}
+function showPop(uid, x, y) {
+  if (popEl?.dataset.for === uid) return;
+  hidePop(); hideBar();
+  popEl = h('div', { id:'pop' }, get(uid).node.memo);
+  popEl.dataset.for = uid;
+  placeAt(popEl, x + 16, y + 16);
+}
+function barBusy() {                                             // 名前を入力中は勝手に閉じない
+  const i = barEl?.querySelector('input');
+  return i && document.activeElement === i && i.value !== i.defaultValue;
+}
+function showBar(uid) {
+  clearTimeout(barTimer);
+  if (barEl?.dataset.for === uid || barBusy()) return;
+  hideBar();
+  const n = get(uid).node, input = h('input', { type:'text', defaultValue:n.name, maxLength:500, ariaLabel:'事象名' });
+  input.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) rename(uid, input.value); if (e.key === 'Escape' && !e.isComposing) hideBar(); };
+  const add = (label, k) => button(label, () => quickAdd(uid, k));
+  barEl = h('div', { id:'bar' },
+    h('div', {}, '事象名', input, button('名前を保存', () => rename(uid, input.value))),
+    h('div', {}, add('＋事象', 'INTERMEDIATE'), add('＋基本', 'BASIC'), add('＋非展開', 'UNDEVELOPED'), add('＋通常', 'HOUSE'),
+      button('＋IN', () => addIn(uid)), button(n.out_enabled ? 'OUT追加済' : '＋OUT', () => toggleOut(uid), { disabled:n.out_enabled }),
+      button('色変更', () => editColor(uid))));
+  barEl.dataset.for = uid;
+  barEl.onpointerenter = () => clearTimeout(barTimer);
+  barEl.onpointerleave = leaveBar;
+  const c = ui.canvas.getBoundingClientRect(), { x, y } = view.pos.get(uid), z = app.zoom;
+  const sx = c.left + x * z - ui.canvas.scrollLeft, sy = c.top + y * z - ui.canvas.scrollTop;
+  document.body.append(barEl);
+  const w = barEl.offsetWidth, ht = barEl.offsetHeight, below = sy + (isBranch(n) ? NODE_H : 135) * z;
+  let top = sy - (n.memo && n.children.length ? 20 : 9) * z - ht;      // コメントのCを隠さない
+  if (top < c.top) top = below + ht <= c.bottom ? below : c.top + 4;  // 上に余白がなければ事象の下
+  barEl.style.left = Math.max(4, Math.min(Math.max(c.left + 4, sx - w / 2), innerWidth - w - 4)) + 'px';
+  barEl.style.top = top + 'px';
+}
+function leaveBar() {
+  clearTimeout(barTimer);
+  barTimer = setTimeout(() => { if (!barBusy()) hideBar(); }, 250);
+}
+
+/* --- 描画 --- */
+let view = { pos:new Map() };                                    // 直近の図の配置
+function render() {
+  closeFloating();
+  const r = root(), sel = page().sel = selectedUid();
+  ui.tabs.replaceChildren(...app.pages.map((p, i) => {
+    const b = button(p.name, () => switchPage(i), { role:'tab', ariaSelected:String(i === app.active) });
+    b.ondblclick = renamePage;
+    return b;
+  }));
+  ui.tabs.children[app.active].scrollIntoView({ block:'nearest', inline:'nearest' });
+  renderCanvas();
+  renderTree(r, sel);
+  const n = get(sel).node;
+  ui.detail.textContent = `${n.name}\n種別: ${KINDS[n.kind]}   ゲート: ${GATES[n.gate]}\n発生確率: ${fmtProb(calcProbability(n), 8)}` + (n.memo ? '\n備考: ' + shortText(n.memo, 100) : '');
+  document.title = `${app.dirty && !host ? '● ' : ''}${app.fileName || '無題'} - FTA作成ツール`;
+  setStatus(`事象数: ${Array.from(walk(r)).length}   |   先頭事象の発生確率: ${fmtProb(calcProbability(r), 8)}   |   計算は独立事象を仮定`);
+  host?.changed();
+}
+function renderCanvas() {
+  const z = app.zoom;
+  view = buildScene(root(), page().sel);
+  const svg = svgNode('svg', { width:view.width * z, height:view.height * z, viewBox:`0 0 ${view.width} ${view.height}` });
+  const tag = (el, uid, part) => { el.dataset.uid = uid; el.dataset.part = part; return el; };
+  const nodes = Array.from(visibleWalk(root()), v => v.node);
+  // 記号の周囲も反応させる透明な当たり範囲（ドロップ先の枠にも使う）
+  for (const n of nodes) {
+    const { x, y } = view.pos.get(n.uid);
+    tag(svgNode('rect', { class:'hit', x:x - NODE_W / 2, y, width:NODE_W, height:isBranch(n) ? NODE_H : isTransfer(n) ? 115 : 135 }, svg), n.uid, 'event');
+  }
+  for (const p of view.items) tag(drawItem(svg, p), p.uid, p.part);
+  // 折りたたみの±は画面だけに描く（出力には含めない）
+  for (const n of nodes) {
+    if (!n.children.length) continue;
+    const { x, y } = view.pos.get(n.uid), cx = x + NODE_W / 2 + 8, cy = y - 4;
+    const g = tag(svgNode('g', { class:'fold' }, svg), n.uid, 'fold');
+    svgNode('rect', { x:cx - 11, y:cy - 11, width:22, height:22, fill:n.collapsed ? '#eaf3ff' : '#ffffff', stroke:'#46749d' }, g);
+    svgNode('path', { d:`M${cx - 5} ${cy}h10` + (n.collapsed ? `M${cx} ${cy - 5}v10` : ''), stroke:'#1b598b', 'stroke-width':2 }, g);
+  }
+  ui.canvas.replaceChildren(svg);
+  ui.zoom.textContent = Math.round(z * 100) + '%';
+}
+function renderTree(r, sel) {
+  const rows = [h('div', { className:'row head' }, h('span', { className:'nm' }, '　事象名'), h('span', { className:'gt' }, 'ゲート'), h('span', { className:'pr' }, '発生確率'))];
+  const visit = (n, depth) => {
+    const closed = page().closed.has(n.uid), kids = n.children.length;
+    const tw = h('span', { className:'tw' }, kids ? closed ? '▸' : '▾' : '');
+    if (kids) { tw.dataset.uid = n.uid; tw.dataset.part = 'twisty'; }
+    const row = h('div', { className:'row' + (n.uid === sel ? ' sel' : ''), title:n.name, role:'treeitem', ariaSelected:String(n.uid === sel) }, tw,
+      h('span', { className:'nm' }, shortText(n.name, 60)), h('span', { className:'gt' }, kids ? GATES[n.gate].replace('ゲート', '') : '—'),
+      h('span', { className:'pr' }, fmtProb(calcProbability(n), 6)));
+    row.style.paddingLeft = depth * 16 + 'px';
+    row.dataset.uid = n.uid;
+    row.dataset.part = 'row';
+    rows.push(row);
+    if (!closed) for (const c of n.children) visit(c, depth + 1);
+  };
+  visit(r, 0);
+  ui.tree.replaceChildren(...rows);
+  ui.tree.querySelector('.sel')?.scrollIntoView({ block:'nearest' });
+}
+function select(uid) {
+  page().sel = uid;
+  render();
+}
+/** 折りたたみを開いて選択し、図の中央に表示する。 */
+function reveal(uid, center) {
+  for (let p = get(uid)?.parent; p; p = get(p.uid).parent) {
+    page().closed.delete(p.uid);
+    if (p.collapsed) { p.collapsed = false; app.dirty = true; }
+  }
+  select(uid);
+  if (center) {
+    const { x, y } = view.pos.get(uid), c = ui.canvas;
+    c.scrollTo(x * app.zoom - c.clientWidth / 2, (y + NODE_H) * app.zoom - c.clientHeight / 2);
+  }
+}
+/** 指定した画面上の点（省略時は中央）を保って拡大縮小する。 */
+function setZoom(z, clientX, clientY) {
+  const c = ui.canvas, r = c.getBoundingClientRect(), old = app.zoom;
+  z = Math.max(.3, Math.min(3, z));
+  if (z === old) return;
+  const px = clientX === undefined ? c.clientWidth / 2 : clientX - r.left, py = clientY === undefined ? c.clientHeight / 2 : clientY - r.top;
+  const x = (c.scrollLeft + px) / old, y = (c.scrollTop + py) / old;
+  app.zoom = z;
+  closeFloating();
+  renderCanvas();
+  c.scrollTo(x * z - px, y * z - py);
+}
+
+/* --- マウス操作（一覧と図で共通） --- */
+let press = null, lastClick = null;
+function hitAt(el) {
+  const t = el?.closest?.('[data-uid]');
+  return t ? { uid:t.dataset.uid, part:t.dataset.part, inCanvas:ui.canvas.contains(t) } : null;
+}
+function onPointerDown(e) {
+  if (e.button === 1 && e.currentTarget === ui.canvas) {
+    e.preventDefault();
+    hideBar();
+    press = { pan:true, x:e.clientX, y:e.clientY, left:ui.canvas.scrollLeft, top:ui.canvas.scrollTop };
+    return;
+  }
+  const t = e.button === 0 && hitAt(e.target);
+  if (t) press = { ...t, x:e.clientX, y:e.clientY, drag:false };
+}
+function dropTarget(e) {
+  const t = hitAt(document.elementFromPoint(e.clientX, e.clientY));
+  return t && t.part !== 'out' && t.part !== 'fold' ? t.uid : null;
+}
+const clearDrop = () => document.querySelectorAll('.drop').forEach(el => el.classList.remove('drop'));
+function endPress() {
+  clearDrop();
+  document.body.classList.remove('dragging');
+  press = null;
+}
+document.addEventListener('pointermove', e => {
+  if (!press) return;
+  if (press.pan) return ui.canvas.scrollTo(press.left - e.clientX + press.x, press.top - e.clientY + press.y);
+  if (!press.drag) {
+    if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < 8 || !['event', 'row', 'comment'].includes(press.part) || !get(press.uid)?.parent) return;
+    press.drag = true;
+    closeFloating();
+    document.body.classList.add('dragging');
+  }
+  clearDrop();
+  const uid = dropTarget(e), src = get(press.uid).node;
+  if (uid && uid !== press.uid && !attachError(src, get(uid).node, !e.ctrlKey))
+    document.querySelectorAll(`.hit[data-uid="${CSS.escape(uid)}"], .row[data-uid="${CSS.escape(uid)}"]`).forEach(el => el.classList.add('drop'));
+  setStatus(`ドラッグ中: ドロップ先の下へ${e.ctrlKey ? 'コピー' : '移動'}（Ctrlを押しながらでコピー、Escで中止）`);
+});
+document.addEventListener('pointerup', e => {
+  const p = press;
+  if (!p) return;
+  const target = p.drag && dropTarget(e);
+  endPress();
+  if (p.pan) return;
+  if (!p.drag) return onClick(p, e);
+  if (!target || target === p.uid) return setStatus('枝の移動を中止しました。事象の上にドロップしてください。');
+  const src = get(p.uid).node, err = attachError(src, get(target).node, !e.ctrlKey);
+  if (err) setStatus(err); else transplant(src, target, e.ctrlKey);
+});
+document.addEventListener('pointercancel', endPress);
+function onClick({ uid, part, inCanvas }, e) {
+  if (part === 'fold') return toggleFold(uid);
+  if (part === 'twisty') return toggleClosed(uid);
+  const n = get(uid)?.node;
+  if (!n) return;
+  const key = uid + part, dbl = lastClick?.key === key && e.timeStamp - lastClick.t < 450;
+  lastClick = dbl ? null : { key, t:e.timeStamp };
+  const transfer = part === 'out' || isTransfer(n);
+  select(uid);
+  if (dbl) {
+    if (inCanvas ? transfer : canHoldLink(n) && n.link_id) return jumpLink(uid);
+    return !inCanvas && isTransfer(n) ? linkDialog(uid) : editEvent(uid);
+  }
+  // 1回クリックは操作メニュー。ダブルクリック（リンク先へ移動）を待ってから出す
+  if (inCanvas && transfer) menuTimer = setTimeout(() => transferMenu(uid, part === 'out', e.clientX, e.clientY), 300);
+}
+function toggleClosed(uid, closed = !page().closed.has(uid)) {
+  page().closed[closed ? 'add' : 'delete'](uid);
+  renderTree(root(), page().sel);
+}
+ui.canvas.addEventListener('pointerdown', onPointerDown);
+ui.tree.addEventListener('pointerdown', onPointerDown);
+ui.canvas.addEventListener('pointermove', e => {
+  if (press || menuEl) return;
+  const t = hitAt(e.target), n = t && get(t.uid)?.node;
+  if (n && t.part === 'comment') return showPop(t.uid, e.clientX, e.clientY);
+  hidePop();
+  if (n && t.part === 'event' && !isTransfer(n)) showBar(t.uid); else if (barEl) { clearTimeout(barTimer); leaveBar(); }
+});
+ui.canvas.addEventListener('pointerleave', () => { hidePop(); if (barEl) leaveBar(); });
+ui.canvas.addEventListener('scroll', () => { if (!barBusy()) hideBar(); hidePop(); });
+ui.canvas.addEventListener('wheel', e => {
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  setZoom(app.zoom * (e.deltaY < 0 ? 1.12 : 1 / 1.12), e.clientX, e.clientY);
+}, { passive:false });
+document.addEventListener('contextmenu', e => {
+  if (e.target.closest('input,textarea')) return;
+  e.preventDefault();
+  const t = hitAt(e.target);
+  if (!t || !get(t.uid)) return;
+  if (t.part === 'fold') return toggleFold(t.uid);
+  select(t.uid);
+  const isOut = t.part === 'out';
+  if (isOut || isTransfer(get(t.uid).node)) transferMenu(t.uid, isOut, e.clientX, e.clientY); else eventMenu(t.uid, e.clientX, e.clientY);
+});
+document.addEventListener('pointerdown', e => { if (menuEl && !menuEl.contains(e.target)) closeMenu(); }, true);
+// 一覧と図の境界: クリックで開閉、ドラッグで幅変更
+ui.edge.onpointerdown = e => {
+  const x = e.clientX, w = ui.side.offsetWidth;
+  let moved = false;
+  ui.edge.setPointerCapture(e.pointerId);
+  ui.edge.onpointermove = m => {
+    if (!w || !moved && Math.abs(m.clientX - x) < 4) return;
+    moved = true;
+    ui.side.style.width = Math.max(200, Math.min(innerWidth - 300, w + m.clientX - x)) + 'px';
+  };
+  ui.edge.onpointerup = () => { ui.edge.onpointermove = ui.edge.onpointerup = null; if (!moved) toggleSide(); };
+};
+function toggleSide() {
+  const hidden = ui.side.classList.toggle('hidden');
+  ui.edge.textContent = hidden ? '▶ 一覧を表示' : '◀ 一覧を隠す';
+}
+
+/* --- キー操作 --- */
+document.addEventListener('keydown', e => {
+  if (document.querySelector('dialog[open]')) return;
+  const key = e.key.toLowerCase(), ctrl = e.ctrlKey || e.metaKey;
+  if (key === 'escape') { if (press) { endPress(); setStatus('中止しました。'); } return closeMenu(); }
+  const run = fn => { e.preventDefault(); closeFloating(); fn(); };
+  if (ctrl && key === 's') return run(() => saveFile(e.shiftKey));
+  if (ctrl && key === 'o') return run(openFile);
+  if (e.target.closest?.('input,textarea,select') || press) return;  // 入力中は通常の文字編集を優先
+  if (ctrl) {
+    const fn = { z:e.shiftKey ? redo : undo, y:redo, x:() => clip('cut'), c:() => clip('copy'), v:paste }[key];
+    if (fn) run(fn);
+    return;
+  }
+  if (key === 'delete') return run(() => deleteEvent(selectedUid()));
+  if (key === 'insert') return run(addChildDialog);
+  if (e.target !== ui.tree) return;
+  const rows = Array.from(ui.tree.querySelectorAll('.row[data-uid]')), i = rows.findIndex(r => r.classList.contains('sel'));
+  const { node:n, parent } = get(page().sel), closed = page().closed.has(n.uid);
+  const go = uid => run(() => uid && select(uid));
+  if (key === 'arrowdown') go(rows[i + 1]?.dataset.uid);
+  else if (key === 'arrowup') go(rows[i - 1]?.dataset.uid);
+  else if (key === 'arrowright') run(() => { if (closed) toggleClosed(n.uid, false); else if (n.children[0]) select(n.children[0].uid); });
+  else if (key === 'arrowleft') run(() => { if (n.children.length && !closed) toggleClosed(n.uid, true); else if (parent) select(parent.uid); });
+  else if (key === 'enter') run(() => editEvent(n.uid));
+});
+addEventListener('beforeunload', e => { if (app.dirty && !host) e.preventDefault(); });
+
+function showHelp() {
+  message('使用方法・計算上の注意', `【図の操作】
+・事象にカーソルを合わせると、名前の変更と子事象の追加ができます。
+・ダブルクリックで編集、右クリックで全メニュー、±で枝を折りたたみます。
+・ドラッグで枝を移動、Ctrl＋ドラッグで複製します（一覧でも可）。
+・IN/OUTはクリックでメニュー、ダブルクリックでリンク先へ移動します。
+・Ctrl＋ホイールで拡大縮小、中ボタンのドラッグで表示位置を移動します。
+
+【キー】
+Ctrl+S 保存 / Ctrl+Shift+S 別名保存 / Ctrl+O 開く / Ctrl+Z・Y 元に戻す・やり直し
+Ctrl+X・C・V 切り取り・コピー・貼り付け / Insert 子を追加 / Delete 削除
+
+【確率計算】
+AND: P = P1 × P2 × …　　OR: P = 1 − (1−P1)(1−P2)…
+制約ゲートは未対応（未定義と表示）です。
+※ 各基本事象の独立性を仮定する簡易計算です。共通原因故障、重複事象、時間依存、修復、最小カットセットは未対応です。
+※ IN/OUTのリンク先の確率は引き継ぎません。
+※ 同じ対象期間の発生確率で統一し、故障率（1/h）をそのまま入力しないでください。`);
+}
+
+/* --- 起動 --- */
+const sel = fn => () => fn(selectedUid());
+for (const b of [
+  ['新規', newFile], ['開く', openFile], ['保存', () => saveFile()], ['名前を付けて保存', () => saveFile(true)], null,
+  ['子事象を追加', addChildDialog], ['編集', sel(editEvent)], ['削除', sel(deleteEvent)], ['↑', () => moveSibling(-1), '左（一覧では上）へ並べ替え'], ['↓', () => moveSibling(1), '右（一覧では下）へ並べ替え'], null,
+  ['切り取り', () => clip('cut')], ['コピー', () => clip('copy')], ['貼り付け', paste], null,
+  ['元に戻す', undo], ['やり直し', redo], null,
+  ['SVG出力', () => exportAs('svg')], ['PPT 1枚出力', () => exportAs('pptx')], ['CSV出力', () => exportAs('csv')], null,
+  ['サンプル', loadExample], ['ヘルプ', showHelp],
+]) ui.toolbar.append(b ? button(b[0], b[1], { title:b[2] ?? '' }) : h('i'));
+ui.tabbar.append(button('＋タブ', addPage), button('タブ名変更', renamePage), button('タブ削除', deletePage));
+const setAllClosed = closed => {
+  page().closed = new Set(closed ? Array.from(walk(root()), x => x.node.uid) : []);
+  renderTree(root(), page().sel);
+};
+ui.sideHead.append(button('すべて開く', () => setAllClosed(false)), button('すべて閉じる', () => setAllClosed(true)));
+ui.edge.textContent = '◀ 一覧を隠す';
+ui.zoom = h('output', {}, '100%');
+ui.zoombar.append(button('－ 縮小', () => setZoom(app.zoom / 1.2)), button('＋ 拡大', () => setZoom(app.zoom * 1.2)), button('100%', () => setZoom(1)), ui.zoom,
+  h('span', {}, 'Ctrl＋ホイール: 拡大縮小 / ホイール: 縦 / Shift＋ホイール: 横 / 中ボタン: 移動 / 右クリック: メニュー'));
+resetTo([newPage('FTA 1', { root:newRoot() })]);
+</script>
+<script>
+/* ===== 6. Excel連携 ==================================================
+   作業ウィンドウ(pane)がブックとの読み書きを担当する。大きい画面(dialog)からはExcelを
+   直接操作できないため、変更のたびに文書全体を pane へ送り、pane がブックへ保存する。 */
+const FTA_NS = 'http://schemas.fta-editor.local/2026/document';
+const COL_INPUT = '発生確率（入力）';
+
+const excelRun = fn => Excel.run({ delayForCellEdit:true }, fn);    // セル編集中なら終わるまで待つ
+/** Excel操作の共通処理。失敗は画面に出す。 */
+async function excelTask(fn) {
+  try { return await excelRun(fn); } catch (e) { message('Excelの操作に失敗しました', e.message); }
+}
+async function readWorkbook() {
+  return excelRun(async ctx => {
+    const parts = ctx.workbook.customXmlParts.getByNamespace(FTA_NS);
+    parts.load('items/id');
+    await ctx.sync();
+    if (!parts.items.length) return null;
+    const xml = parts.items[0].getXml();
+    await ctx.sync();
+    return new DOMParser().parseFromString(xml.value, 'application/xml').documentElement.textContent;
+  });
+}
+async function writeWorkbook(json) {
+  const el = document.implementation.createDocument(FTA_NS, 'fta').documentElement;
+  el.textContent = cleanXml(json);
+  const xml = new XMLSerializer().serializeToString(el);
+  await excelRun(async ctx => {
+    const parts = ctx.workbook.customXmlParts.getByNamespace(FTA_NS);
+    parts.load('items/id');
+    await ctx.sync();
+    if (parts.items.length) parts.items[0].setXml(xml); else ctx.workbook.customXmlParts.add(xml);
+    await ctx.sync();
+  });
+}
+/** 図をSVG画像として作業中のシートへ。同じタブの図が既にあれば、位置と幅を保って差し替える。 */
+function insertFigure() {
+  const { width } = layout(root()), svg = makeSvg(root()).replace(/^<\?xml.*?\?>\s*/, ''), name = 'FTA図_' + page().id;
+  return excelTask(async ctx => {
+    const shapes = ctx.workbook.worksheets.getActiveWorksheet().shapes, cell = ctx.workbook.getActiveCell();
+    shapes.load('items/name,items/left,items/top,items/width');
+    cell.load('left,top');
+    await ctx.sync();
+    const old = shapes.items.find(s => s.name === name), at = old ?? cell;
+    const box = { left:at.left, top:at.top, width:old ? old.width : Math.min(width * .75, 900) };
+    const shape = shapes.addSvg(svg);
+    shape.name = name;
+    shape.altTextDescription = 'FTA図: ' + shortText(root().name, 100);
+    shape.lockAspectRatio = true;
+    Object.assign(shape, box);
+    old?.delete();
+    await ctx.sync();
+    setStatus(old ? 'シートの図を更新しました。' : '図をシートに挿入しました。再度「図を挿入」を押すと、同じ図を更新します。');
+  });
+}
+const tableSheetName = () => ('FTA一覧_' + page().name).replace(/[\\/?*[\]:']/g, '_').slice(0, 31);
+/** 一覧表のセル。計算欄はExcelの数式なので、入力欄を変えるとシート上で再計算される。 */
+function makeTable(r) {
+  const list = Array.from(walk(r)), rowOf = new Map(list.map((x, i) => [x.node, i + 2]));
+  const str = s => s === '' ? '' : "'" + s;                      // 先頭が = の文字も数式にしない
+  const formula = n => {
+    const f = n.children.map(c => 'F' + rowOf.get(c));
+    if (!f.length) return '=E' + rowOf.get(n);
+    if (n.gate === 'AND') return '=' + f.join('*');
+    if (n.gate === 'OR') return '=1-' + f.map(c => `(1-${c})`).join('*');
+    return n.gate === 'NONE' && f.length === 1 ? '=' + f[0] : '=NA()';
+  };
+  return [['階層', '事象名', '種別', 'ゲート', COL_INPUT, '発生確率（計算）', '備考', 'ID（変更不可）'],
+    ...list.map(({ node:n, depth }) => [depth, str('　'.repeat(depth) + n.name), KINDS[n.kind], n.children.length ? GATES[n.gate] : '',
+      n.children.length ? '' : n.probability, formula(n), str(n.memo), str(n.uid)])];
+}
+async function exportTable() {
+  const name = tableSheetName(), cells = makeTable(root());
+  const exists = await excelTask(async ctx => {
+    const s = ctx.workbook.worksheets.getItemOrNullObject(name);
+    await ctx.sync();
+    return !s.isNullObject;
+  });
+  if (exists === undefined) return;
+  if (exists && await ask('一覧表の上書き', `シート「${name}」を作り直します。\n表で変更してまだ「表から読込」していない確率は失われます。`, [['ok', '上書き']]) !== 'ok') return;
+  await excelTask(async ctx => {
+    const sheets = ctx.workbook.worksheets, s = exists ? sheets.getItem(name) : sheets.add(name);
+    if (exists) s.getRange().clear();
+    const all = s.getRange('A1:H' + cells.length), head = s.getRange('A1:H1');
+    all.formulas = cells;
+    head.format.font.bold = true;
+    head.format.fill.color = '#DCE9F5';
+    cells.forEach((c, i) => { if (i && c[4] !== '') s.getRange('E' + (i + 1)).format.fill.color = '#FFF8D5'; });
+    s.getRange('H1:H' + cells.length).format.font.color = '#8A97A3';
+    s.freezePanes.freezeRows(1);
+    all.format.autofitColumns();
+    s.activate();
+    await ctx.sync();
+    setStatus(`シート「${name}」に出力しました。黄色の欄を変更して「表から読込」を押すと、FTAに反映します。`);
+  });
+}
+async function importTable() {
+  const name = tableSheetName();
+  const values = await excelTask(async ctx => {
+    const s = ctx.workbook.worksheets.getItemOrNullObject(name);
+    await ctx.sync();
+    if (s.isNullObject) return null;
+    const range = s.getUsedRange();
+    range.load('values');
+    await ctx.sync();
+    return range.values;
+  });
+  if (values === undefined) return;
+  if (!values) return message('表から読込', `シート「${name}」がありません。先に「表に出力」してください。`);
+  const h0 = values.findIndex(r => r.includes(COL_INPUT)), head = values[h0] ?? [];
+  const ip = head.indexOf(COL_INPUT), id = head.findIndex(c => String(c).startsWith('ID'));
+  if (ip < 0 || id < 0) return message('表から読込', `シート「${name}」の見出し（${COL_INPUT}、ID）が見つかりません。`);
+  const updates = [], errors = [];
+  values.slice(h0 + 1).forEach((row, i) => {
+    const n = get(String(row[id]))?.node, p = row[ip];
+    if (!n || n.children.length) return;
+    if (typeof p !== 'number' || !(p >= 0 && p <= 1)) errors.push(`${h0 + i + 2}行目「${shortText(n.name, 24)}」: ${p === '' ? '空欄' : p}`);
+    else if (p !== n.probability) updates.push([n, p]);
+  });
+  if (errors.length) return message('表から読込', '発生確率は0～1の数値にしてください。何も変更していません。\n\n' + errors.slice(0, 12).join('\n') + (errors.length > 12 ? `\nほか${errors.length - 12}件` : ''));
+  if (updates.length) change(() => updates.forEach(([n, p]) => { n.probability = p; }));
+  setStatus(updates.length ? `表から${updates.length}件の発生確率を読み込みました。` : '表の発生確率に変更はありません。');
+}
+
+/** 変更をまとめて順番に送る。send が失敗したら少し待って再送する。 */
+function makeSync(send) {
+  let timer = 0, version = 0, sent = 0, queue = Promise.resolve(true);
+  const flush = () => {
+    clearTimeout(timer);
+    return queue = queue.then(async () => {
+      if (sent === version) return true;
+      const v = version;
+      try { await send(serialize()); } catch (e) {
+        setStatus('ブックへ保存できません。再試行します: ' + e.message);
+        timer = setTimeout(flush, 3000);
+        return false;
+      }
+      sent = v;
+      if (sent === version) app.dirty = false;
+      return true;
+    });
+  };
+  return { flush, touch:() => { version++; clearTimeout(timer); timer = setTimeout(flush, 400); } };
+}
+function loadDocument(json) {
+  const { pages, active, dropped } = deserialize(json);
+  resetTo(pages, active);
+  if (dropped.length) message('参照タブを省略しました', dropped.join('\n'));
+}
+function addExcelButtons(list) {
+  ui.toolbar.prepend(...list.map(([label, fn, title]) => button(label, fn, { className:'excel', title })), h('i'));
+}
+async function startPane() {
+  let ready = false;
+  const sync = makeSync(writeWorkbook);
+  try {
+    const json = await readWorkbook();
+    if (json) loadDocument(json);
+    ready = true;
+  } catch (e) { message('ブック内のFTAを読み込めません', `${e.message}\n\nデータを守るため、自動保存を止めています。「保存」を押すと、いま表示しているFTAで上書きします。`); }
+  host = {
+    changed() { if (ready && app.dirty) sync.touch(); },
+    replaced() { app.dirty = true; host.changed(); },
+    async save() {
+      if (!ready && await ask('上書きの確認', 'ブック内の読み込めなかったFTAを、いま表示しているFTAで上書きします。', [['ok', '上書き']]) !== 'ok') return false;
+      ready = true;
+      sync.touch();
+      if (!await sync.flush()) return false;
+      if (!Office.context.requirements.isSetSupported('ExcelApi', '1.11')) { setStatus('FTAをブックに入れました。続けてExcelのブックを保存してください。'); return true; }
+      const ok = await excelTask(async ctx => { ctx.workbook.save('Prompt'); await ctx.sync(); return true; });
+      if (ok) setStatus('ブックを保存しました。');
+      return !!ok;
+    },
+  };
+  if (innerWidth <= 640) toggleSide();
+  addExcelButtons([
+    ['大きく開く', openLarge, '別ウィンドウで編集します。変更はブックに自動で反映されます'],
+    ['図を挿入', insertFigure, '選択中のセルの位置に図を貼ります。2回目からは同じ図を更新します'],
+    ['表に出力', exportTable, '事象と確率の一覧をシートに作ります'],
+    ['表から読込', importTable, '一覧シートで変更した発生確率をFTAに反映します'],
+  ]);
+}
+function openLarge() {
+  Office.context.ui.displayDialogAsync(location.origin + location.pathname + '?excel=dialog', { width:90, height:90, displayInIframe:true }, r => {
+    if (r.status !== Office.AsyncResultStatus.Succeeded) return message('大きい画面を開けません', r.error.message);
+    const dlg = r.value, cover = h('dialog', {}, h('h2', {}, '大きい画面で編集中です'), h('p', {}, '変更はブックに自動で反映されます。'),
+      h('footer', {}, button('大きい画面を閉じる', () => { dlg.close(); done(); })));
+    const done = () => { cover.close(); cover.remove(); };
+    cover.oncancel = e => e.preventDefault();
+    closeFloating();
+    document.body.append(cover);
+    cover.showModal();
+    dlg.addEventHandler(Office.EventType.DialogMessageReceived, async e => {
+      const m = JSON.parse(e.message);
+      if (m.type === 'ready') return dlg.messageChild(serialize());
+      if (m.doc) loadDocument(m.doc);
+      if (m.type === 'close') { dlg.close(); done(); }
+      if (m.type === 'save') await host.save();
+    });
+    dlg.addEventHandler(Office.EventType.DialogEventReceived, done);   // ウィンドウの×で閉じた
+  });
+}
+function startDialog() {
+  let ready = false, pending = false;
+  const post = type => { pending = false; Office.context.ui.messageParent(JSON.stringify(ready ? { type, doc:serialize() } : { type })); };
+  const sync = makeSync(async () => post('doc'));
+  Office.context.ui.addHandlerAsync(Office.EventType.DialogParentMessageReceived, e => {
+    ready = false;
+    loadDocument(e.message);
+    ready = true;
+  }, () => Office.context.ui.messageParent(JSON.stringify({ type:'ready' })));
+  host = {
+    changed() { if (ready && app.dirty) { pending = true; sync.touch(); } },
+    replaced() { if (ready) { app.dirty = true; host.changed(); } },
+    save() { post('save'); setStatus('ブックに反映しました。'); return true; },
+  };
+  addEventListener('pagehide', () => { if (pending) post('doc'); });
+  addExcelButtons([['反映して閉じる', () => post('close'), 'Excelに戻ります']]);
+}
+function startExcel(mode) {
+  return Office.onReady(info => {
+    if (mode === 'dialog') return startDialog();
+    if (info.host === Office.HostType.Excel) return startPane();
+    message('Excelアドイン', 'この画面はExcelのアドインから開いてください。');
+  });
+}
+{
+  const mode = new URLSearchParams(location.search).get('excel');
+  if (mode) document.head.append(h('script', { src:'https://appsforoffice.microsoft.com/lib/1/hosted/office.js',
+    onload:() => startExcel(mode), onerror:() => message('Excelアドイン', 'Excel連携の部品を読み込めません。ネット接続を確認してください。') }));
+}
+</script>
+<!-- PowerPoint出力用の空の16:9雛形（ZIPのBase64） -->
+<script type="text/plain" id="pptx-template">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</script>
+</body>
+</html>
