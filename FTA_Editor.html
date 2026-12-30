@@ -376,16 +376,17 @@ function makeSvg(root) {
   return '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(svg);
 }
 
-/** 図を16:9の1スライドに収めたslide1.xml。記号・線・文字は個別に編集できる。 */
-function makeSlideXml(root) {
-  const { items, width, height } = buildScene(root);
-  const SW = 12192000, SH = 6858000;
-  const k = Math.min((SW - 700000) / width, (SH - 584000) / height);
-  const ox = (SW - width * k) / 2, oy = (SH - height * k) / 2;
+/** 図をOfficeの図形（PowerPoint用のXML）にする。k は1画素あたりのEMU、grow は文字サイズの加算。box は全体の範囲。 */
+function makeShapesXml(items, { k, ox = 0, oy = 0, grow = 0 }) {
+  const box = [Infinity, Infinity, -Infinity, -Infinity];
   const X = v => Math.round(ox + v * k), Y = v => Math.round(oy + v * k), L = v => Math.max(1, Math.round(Math.abs(v) * k));
   const esc = s => cleanXml(s).replace(/[&<>"]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
   const solid = c => `<a:solidFill><a:srgbClr val="${c.slice(1).toUpperCase()}"/></a:solidFill>`;
-  const xfrm = (x, y, w, h, flip = '') => `<a:xfrm${flip}><a:off x="${x}" y="${y}"/><a:ext cx="${Math.max(1, w)}" cy="${Math.max(1, h)}"/></a:xfrm>`;
+  const xfrm = (x, y, w, h, flip = '') => {
+    [x, y].forEach((v, i) => { box[i] = Math.min(box[i], v); });
+    [x + w, y + h].forEach((v, i) => { box[i + 2] = Math.max(box[i + 2], v); });
+    return `<a:xfrm${flip}><a:off x="${x}" y="${y}"/><a:ext cx="${Math.max(1, w)}" cy="${Math.max(1, h)}"/></a:xfrm>`;
+  };
   const geom = n => `<a:prstGeom prst="${n}"><a:avLst/></a:prstGeom>`;
   const ln = p => `<a:ln w="${Math.max(3000, L(p.sw))}">${solid(p.stroke)}</a:ln>`;
   let id = 2;
@@ -407,15 +408,22 @@ function makeSlideXml(root) {
         `<a:pathLst><a:path w="${w}" h="${h}">${pts}<a:close/></a:path></a:pathLst></a:custGeom>` + solid(p.fill) + ln(p));
     },
     text(p) {
-      const w = L(210), h = Math.max(L(22), 100000), sz = Math.max(100, Math.round(p.size * k / 127));
+      const w = L(210), h = Math.max(L(22), 100000), sz = Math.max(100, Math.round((p.size + grow) * k / 127));
       return sp('label', xfrm(X(p.x) - Math.floor(w / 2), Y(p.y) - Math.floor(h / 2), w, h) + geom('rect') + '<a:noFill/><a:ln><a:noFill/></a:ln>',
         '<p:txBody><a:bodyPr anchor="ctr" wrap="none" lIns="0" rIns="0" tIns="0" bIns="0"/><a:lstStyle/><a:p><a:pPr algn="ctr"/><a:r>' +
         `<a:rPr lang="ja-JP" sz="${sz}" b="${p.bold ? 1 : 0}">${solid(p.fill)}<a:latin typeface="Yu Gothic UI"/></a:rPr><a:t>${esc(p.text)}</a:t></a:r>` +
         '<a:endParaRPr lang="ja-JP"/></a:p></p:txBody>', ' txBox="1"');
     },
   };
-  const body = [['line'], ['rect', 'ellipse', 'polygon'], ['text']]
+  const xml = [['line'], ['rect', 'ellipse', 'polygon'], ['text']]
     .map(g => items.filter(p => g.includes(p.shape)).map(p => draw[p.shape](p)).join('')).join('');
+  return { xml, box };
+}
+/** 図を16:9の1スライドに収めたslide1.xml。記号・線・文字は個別に編集できる。 */
+function makeSlideXml(root) {
+  const { items, width, height } = buildScene(root), SW = 12192000, SH = 6858000;
+  const k = Math.min((SW - 700000) / width, (SH - 584000) / height);
+  const body = makeShapesXml(items, { k, ox:(SW - width * k) / 2, oy:(SH - height * k) / 2 }).xml;
   return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"' +
     ' xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
     '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>' + body +
@@ -1440,6 +1448,73 @@ function insertFigure() {
     setStatus(old ? 'シートの図を更新しました。' : '図をシートに挿入しました。再度「図を挿入」を押すと、同じ図を更新します。');
   });
 }
+/** 図形のグループを1つ置いたシートだけのブック（xlsx）をBase64で作る。 */
+async function makeShapeBook(root, name) {
+  const { xml, box:[x0, y0, x1, y1] } = makeShapesXml(buildScene(root).items, { k:9525, grow:3 });   // 画面と同じ大きさ
+  const body = xml.replace(/<p:nvPr\/>/g, '').replace(/<p:(sp|cxnSp)>/g, '<p:$1 macro="">').replace(/<(\/?)p:/g, '<$1xdr:');
+  const ns = 'http://schemas.openxmlformats.org/', rel = ns + 'officeDocument/2006/relationships', head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+  const rels = (type, target) => `${head}<Relationships xmlns="${ns}package/2006/relationships"><Relationship Id="rId1" Type="${rel}/${type}" Target="${target}"/></Relationships>`;
+  const size = `cx="${x1 - x0}" cy="${y1 - y0}"`, main = `xmlns="${ns}spreadsheetml/2006/main" xmlns:r="${rel}"`, mime = 'application/vnd.openxmlformats-officedocument.';
+  const files = {
+    '[Content_Types].xml':`${head}<Types xmlns="${ns}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
+      [['/xl/workbook.xml', 'spreadsheetml.sheet.main'], ['/xl/worksheets/sheet1.xml', 'spreadsheetml.worksheet'], ['/xl/drawings/drawing1.xml', 'drawing']]
+        .map(([part, type]) => `<Override PartName="${part}" ContentType="${mime}${type}+xml"/>`).join('') + '</Types>',
+    '_rels/.rels':rels('officeDocument', 'xl/workbook.xml'),
+    'xl/workbook.xml':`${head}<workbook ${main}><sheets><sheet name="FTA_${newId()}" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+    'xl/_rels/workbook.xml.rels':rels('worksheet', 'worksheets/sheet1.xml'),
+    'xl/worksheets/sheet1.xml':`${head}<worksheet ${main}><sheetData/><drawing r:id="rId1"/></worksheet>`,
+    'xl/worksheets/_rels/sheet1.xml.rels':rels('drawing', '../drawings/drawing1.xml'),
+    'xl/drawings/drawing1.xml':`${head}<xdr:wsDr xmlns:xdr="${ns}drawingml/2006/spreadsheetDrawing" xmlns:a="${ns}drawingml/2006/main"><xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext ${size}/>` +
+      `<xdr:grpSp><xdr:nvGrpSpPr><xdr:cNvPr id="1" name="${name}"/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext ${size}/><a:chOff x="${x0}" y="${y0}"/><a:chExt ${size}/></a:xfrm></xdr:grpSpPr>` +
+      `${body}</xdr:grpSp><xdr:clientData/></xdr:absoluteAnchor></xdr:wsDr>`,
+  };
+  const parts = await Promise.all(Object.entries(files).map(([file, text]) => deflated(file, new TextEncoder().encode(text))));
+  const url = await new Promise((ok, ng) => {
+    const fr = new FileReader();
+    fr.onload = () => ok(fr.result);
+    fr.onerror = () => ng(fr.error);
+    fr.readAsDataURL(zip(parts));
+  });
+  return url.slice(url.indexOf(',') + 1);
+}
+/** 図を、編集できるExcelの図形（1グループ）として作業中のシートへ。
+    自由な形の図形を作る命令がないため、図形入りの仮シートを読み込み、複写してから仮シートを消す。 */
+async function insertShapes() {
+  if (!Office.context.requirements.isSetSupported('ExcelApi', '1.13')) return message('図形で挿入', 'このExcelでは使えません。「図を挿入」をお使いください。');
+  const name = 'FTA図形_' + page().id, target = root();
+  const exists = await excelTask(async ctx => {
+    const shapes = ctx.workbook.worksheets.getActiveWorksheet().shapes;
+    shapes.load('items/name');
+    await ctx.sync();
+    return shapes.items.some(s => s.name === name);
+  });
+  if (exists === undefined) return;
+  const how = exists ? await ask('図形で挿入', 'このシートには、同じFTAの図形が既にあります。\n「置き換え」を選ぶと、図形に加えた手直しは失われます。', [['add', '別に追加'], ['ok', '置き換え']]) : 'add';
+  if (!how) return;
+  const book = await makeShapeBook(target, name);
+  await excelTask(async ctx => {
+    const sheets = ctx.workbook.worksheets, sheet = sheets.getActiveWorksheet(), cell = ctx.workbook.getActiveCell();
+    sheet.load('id');
+    sheet.shapes.load('items/name,items/left,items/top');
+    cell.load('left,top');
+    await ctx.sync();
+    const old = how === 'ok' ? sheet.shapes.items.findLast(s => s.name === name) : null, { left, top } = old ?? cell;
+    const ids = ctx.workbook.insertWorksheetsFromBase64(book, { positionType:'End' });
+    await ctx.sync();
+    const temp = sheets.getItem(ids.value[0]);
+    try {
+      const shape = temp.shapes.getItemAt(0).copyTo(sheets.getItem(sheet.id));
+      Object.assign(shape, { name, left, top, altTextDescription:'FTA図: ' + shortText(target.name, 100) });
+      old?.delete();
+      await ctx.sync();
+    } finally {
+      temp.delete();
+      sheets.getItem(sheet.id).activate();
+      await ctx.sync();
+    }
+    setStatus(old ? 'シートの図形を置き換えました。' : '図形として挿入しました。記号や文字を個別に選んで編集できます。');
+  });
+}
 const tableSheetName = () => ('FTA一覧_' + page().name).replace(/[\\/?*[\]:']/g, '_').slice(0, 31);
 /** 一覧表のセル。計算欄はExcelの数式なので、入力欄を変えるとシート上で再計算される。 */
 function makeTable(r) {
@@ -1571,7 +1646,8 @@ async function startPane() {
   ui.toolbar.style.paddingRight = '36px';                         // Excelが右上に重ねる「‹」の分
   addExcelButtons([
     ['大きく開く', openLarge, '別ウィンドウで編集します。変更はブックに自動で反映されます'],
-    ['図を挿入', insertFigure, '選択中のセルの位置に図を貼ります。2回目からは同じ図を更新します'],
+    ['図を挿入', insertFigure, '選択中のセルの位置に1枚の画像として貼ります。2回目からは同じ図を更新します'],
+    ['図形で挿入', insertShapes, '選択中のセルの位置に、個別に編集できる図形（グループ）として追加します'],
     ['表に出力', exportTable, '事象と確率の一覧をシートに作ります'],
     ['表から読込', importTable, '一覧シートで変更した発生確率をFTAに反映します'],
   ]);
