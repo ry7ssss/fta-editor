@@ -170,14 +170,34 @@ function find(root, uid) {
   if (root) for (const hit of walk(root)) if (hit.node.uid === uid) return hit;
   return null;
 }
-/** 独立事象を仮定した簡易計算。制約ゲートは未定義(NaN)。IN/OUTのリンク先は参照しない。 */
-function calcProbability(n) {
-  if (!n.children.length) return n.probability;
-  const ps = n.children.map(calcProbability);
-  if (n.gate === 'AND') return ps.reduce((a, p) => a * p, 1);
-  if (n.gate === 'OR') return 1 - ps.reduce((a, p) => a * (1 - p), 1);
-  return n.gate === 'NONE' && ps.length === 1 ? ps[0] : NaN;
+/** 独立事象を仮定した簡易計算の関数を作る。制約ゲートは未定義(NaN)。
+    紐付け済みのINは、リンク先(OUT側)の事象の計算値を引き継ぐ。リンクが循環していれば未定義(NaN)。
+    結果を覚えて使い回すので、図や表を作るたびに作り直すこと。calc.source(n) はINの引き継ぎ元。 */
+function makeCalc() {
+  const ends = new Map(), memo = new Map();
+  for (const p of mainPages()) for (const { node:n } of walk(p.root))
+    if (n.link_id && (n.kind !== 'TRANSFER_IN' || n.out_enabled)) ends.set(n.link_id, [...ends.get(n.link_id) ?? [], n]);
+  const source = n => n.kind === 'TRANSFER_IN' && n.link_id && ends.get(n.link_id)?.find(s => s !== n) || null;
+  const calc = n => {
+    if (memo.has(n)) return memo.get(n);
+    memo.set(n, NaN);                                             // 計算の途中で自分に戻ってきたら循環
+    const p = evaluate(n);
+    memo.set(n, p);
+    return p;
+  };
+  const evaluate = n => {
+    const from = source(n);
+    if (from) return calc(from);
+    if (!n.children.length) return n.probability;
+    const ps = n.children.map(calc);
+    if (n.gate === 'AND') return ps.reduce((a, p) => a * p, 1);
+    if (n.gate === 'OR') return 1 - ps.reduce((a, p) => a * (1 - p), 1);
+    return n.gate === 'NONE' && ps.length === 1 ? ps[0] : NaN;
+  };
+  calc.source = source;
+  return calc;
 }
+const calcProbability = n => makeCalc()(n);
 /** 有効桁数を指定した数値表記（例: 0.51, 1e-05）。 */
 function fmtProb(p, digits) {
   if (!Number.isFinite(p)) return '未定義';
@@ -241,7 +261,7 @@ const loneTransferIn = n => { const c = visibleChildren(n); return c.length === 
 
 /** 図形リストを作る。part は操作対象の区別（event / out / comment）。 */
 function buildScene(root, selected = null) {
-  const { pos, width, height } = layout(root), items = [];
+  const { pos, width, height } = layout(root), items = [], calc = makeCalc();
   const nodes = Array.from(visibleWalk(root), v => v.node);
   const add = (shape, uid, props, part = 'event') => items.push({ shape, uid, part, stroke:INK, sw:2, fill:'#ffffff', ...props });
   const line = (uid, x1, y1, x2, y2, props) => add('line', uid, { x1, y1, x2, y2, ...props });
@@ -277,7 +297,7 @@ function buildScene(root, selected = null) {
     const { x, y } = pos.get(n.uid), sel = n.uid === selected, u = n.uid;
     const stroke = sel ? BLUE : INK;
     const box = { stroke, sw:sel ? 3 : 2, fill:sel ? '#e3f0ff' : n.color || (n.kind === 'TOP' ? '#fff3d8' : '#ffffff') };
-    const prob = py => text(u, x, py, 'P = ' + fmtProb(calcProbability(n), 5), { size:8, fill:'#566273' });
+    const prob = py => text(u, x, py, 'P = ' + fmtProb(calc(n), 5), { size:8, fill:'#566273' });
     if (isBranch(n)) {
       add('rect', u, { x:x - NODE_W / 2, y, w:NODE_W, h:NODE_H, ...box });
       label(u, x, y + 25, n.name, [15, 3, 17], { bold:n.kind === 'TOP' });
@@ -299,6 +319,7 @@ function buildScene(root, selected = null) {
       text(u, x + 26, y + 77, n.kind === 'TRANSFER_IN' ? 'IN' : 'OUT', { size:6, bold:true });
       if (n.link_id) text(u, x + 2, y + 106, '↗', { size:7, bold:true, fill:BLUE });
       label(u, x, y + 88, n.name, [7, 2, 12], { size:8 });
+      if (calc.source(n)) prob(y + 126);
     }
     if (n.memo) {
       // 子がある事象では±の左隣に置く
@@ -449,9 +470,9 @@ function zip(files) {
   return new Blob([...parts, ...dir, end]);
 }
 function makeCsv(root) {
-  const rows = [['ID','親ID','階層','事象名','事象種別','論理ゲート','入力発生確率','計算発生確率','備考']];
+  const rows = [['ID','親ID','階層','事象名','事象種別','論理ゲート','入力発生確率','計算発生確率','備考']], calc = makeCalc();
   for (const { node:n, parent, depth } of walk(root)) {
-    const p = calcProbability(n);
+    const p = calc(n);
     rows.push([n.uid, parent?.uid ?? '', depth, n.name, n.kind, n.gate, n.kind === 'BASIC' ? n.probability : '', Number.isNaN(p) ? '未定義' : p, n.memo]);
   }
   const cell = v => /[",\r\n]/.test(v) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
@@ -719,7 +740,8 @@ function link(a, b) {
     for (const p of mainPages()) for (const { node:n } of walk(p.root)) if (old.includes(n.link_id)) n.link_id = '';
     a.link_id = b.link_id = newId();
   }, { pages:[...pages.map(p => p.id), ...linkPages(old)] });
-  setStatus(`紐付け完了: ${pages[0].name} ↔ ${pages[1].name}`);
+  setStatus(`紐付け完了: ${pages[0].name} ↔ ${pages[1].name}` +
+    (Number.isNaN(calcProbability(a.kind === 'TRANSFER_IN' ? a : b)) ? '（確率は未定義です。リンクの循環か、リンク先の制約ゲートを確認してください）' : ''));
 }
 function unlink(uid) {
   const n = get(uid)?.node;
@@ -950,7 +972,8 @@ async function askText(title, label, value) {
 }
 /** 編集した複製の変更項目だけを返す（新規なら事象全体）。 */
 async function eventDialog(n, title) {
-  const isTop = n.kind === 'TOP', isNew = !locate(n.uid);
+  const isTop = n.kind === 'TOP', isNew = !locate(n.uid), calc = makeCalc(), from = calc.source(n);
+  const inherits = () => !!from && kind.value === 'TRANSFER_IN';
   const options = (map, value) => Object.entries(map).map(([k, v]) => h('option', { value:k, selected:k === value }, v));
   const name = h('input', { type:'text', value:n.name, maxLength:500 });
   const kind = h('select', { disabled:isTop }, ...options(Object.fromEntries(Object.entries(KINDS).filter(([k]) => isTop || k !== 'TOP')), n.kind));
@@ -961,8 +984,10 @@ async function eventDialog(n, title) {
     const b = isBranch({ kind:kind.value });
     if (!b) gate.value = 'NONE';
     gate.disabled = !b;
-    prob.disabled = b;
+    prob.disabled = b || inherits();
+    note.hidden = !inherits();
   };
+  const note = h('p', { textContent:from ? `計算にはリンク先「${shortText(from.name, 30)}」の値 ${fmtProb(calc(from), 5)} を使います。` : '' });
   kind.onchange = sync;
   sync();
   const p = () => prob.value.trim() === '' ? NaN : Number(prob.value.normalize('NFKC'));
@@ -973,7 +998,7 @@ async function eventDialog(n, title) {
     if (!(p() >= 0 && p() <= 1)) return '発生確率は0～1の数値にしてください。';
   };
   const body = h('div', {}, h('label', {}, '事象名', name), h('label', {}, '事象種別', kind), h('label', {}, '論理ゲート', gate),
-    h('label', {}, '発生確率（0～1）', prob), h('label', {}, '備考・根拠', memo));
+    h('label', {}, '発生確率（0～1）', prob), note, h('label', {}, '備考・根拠', memo));
   if (await ask(title, body, [['ok', '確定']], { validate }) !== 'ok') return null;
   const r = { name:name.value.trim(), kind:kind.value, gate:gate.value, probability:p(), memo:memo.value };
   return isNew ? makeEvent(r) : r;
@@ -1086,10 +1111,10 @@ function render() {
   ui.tabs.children[app.active].scrollIntoView({ block:'nearest', inline:'nearest' });
   renderCanvas();
   renderTree(r, sel);
-  const n = get(sel).node;
-  ui.detail.textContent = `${n.name}\n種別: ${KINDS[n.kind]}   ゲート: ${GATES[n.gate]}\n発生確率: ${fmtProb(calcProbability(n), 8)}` + (n.memo ? '\n備考: ' + shortText(n.memo, 100) : '');
+  const n = get(sel).node, calc = makeCalc(), from = calc.source(n);
+  ui.detail.textContent = `${n.name}\n種別: ${KINDS[n.kind]}   ゲート: ${GATES[n.gate]}\n発生確率: ${fmtProb(calc(n), 8)}` + (from ? `（リンク先「${shortText(from.name, 30)}」の値）` : '') + (n.memo ? '\n備考: ' + shortText(n.memo, 100) : '');
   document.title = `${app.dirty && !host ? '● ' : ''}${app.fileName || '無題'} - FTA作成ツール`;
-  setStatus(`事象数: ${Array.from(walk(r)).length}   |   先頭事象の発生確率: ${fmtProb(calcProbability(r), 8)}   |   計算は独立事象を仮定`);
+  setStatus(`事象数: ${Array.from(walk(r)).length}   |   先頭事象の発生確率: ${fmtProb(calc(r), 8)}   |   計算は独立事象を仮定`);
   host?.changed();
 }
 function renderCanvas() {
@@ -1117,13 +1142,14 @@ function renderCanvas() {
 }
 function renderTree(r, sel) {
   const rows = [h('div', { className:'row head' }, h('span', { className:'nm' }, '　事象名'), h('span', { className:'gt' }, 'ゲート'), h('span', { className:'pr' }, '発生確率'))];
+  const calc = makeCalc();
   const visit = (n, depth) => {
     const closed = page().closed.has(n.uid), kids = n.children.length;
     const tw = h('span', { className:'tw' }, kids ? closed ? '▸' : '▾' : '');
     if (kids) { tw.dataset.uid = n.uid; tw.dataset.part = 'twisty'; }
     const row = h('div', { className:'row' + (n.uid === sel ? ' sel' : ''), title:n.name, role:'treeitem', ariaSelected:String(n.uid === sel) }, tw,
       h('span', { className:'nm' }, shortText(n.name, 60)), h('span', { className:'gt' }, kids ? GATES[n.gate].replace('ゲート', '') : '—'),
-      h('span', { className:'pr' }, fmtProb(calcProbability(n), 6)));
+      h('span', { className:'pr' }, fmtProb(calc(n), 6)));
     row.style.paddingLeft = depth * 16 + 'px';
     row.dataset.uid = n.uid;
     row.dataset.part = 'row';
@@ -1324,7 +1350,8 @@ Ctrl+X・C・V 切り取り・コピー・貼り付け / Insert 子を追加 / D
 AND: P = P1 × P2 × …　　OR: P = 1 − (1−P1)(1−P2)…
 制約ゲートは未対応（未定義と表示）です。
 ※ 各基本事象の独立性を仮定する簡易計算です。共通原因故障、重複事象、時間依存、修復、最小カットセットは未対応です。
-※ IN/OUTのリンク先の確率は引き継ぎません。
+※ 紐付け済みのINは、リンク先（OUT側）の事象の計算値を引き継ぎます。リンクが循環していると未定義になります。
+※ 同じOUTを複数の枝で使うと、独立とみなして計算するため、実際の確率とは異なります。
 ※ 同じ対象期間の発生確率で統一し、故障率（1/h）をそのまま入力しないでください。`);
 }
 
@@ -1416,9 +1443,11 @@ function insertFigure() {
 const tableSheetName = () => ('FTA一覧_' + page().name).replace(/[\\/?*[\]:']/g, '_').slice(0, 31);
 /** 一覧表のセル。計算欄はExcelの数式なので、入力欄を変えるとシート上で再計算される。 */
 function makeTable(r) {
-  const list = Array.from(walk(r)), rowOf = new Map(list.map((x, i) => [x.node, i + 2]));
+  const list = Array.from(walk(r)), rowOf = new Map(list.map((x, i) => [x.node, i + 2])), calc = makeCalc();
   const str = s => s === '' ? '' : "'" + s;                      // 先頭が = の文字も数式にしない
   const formula = n => {
+    const from = calc.source(n), p = calc(n);
+    if (from) return Number.isNaN(p) ? '=NA()' : rowOf.has(from) ? '=F' + rowOf.get(from) : p;   // 別の表にあるリンク先は、出力時点の値
     const f = n.children.map(c => 'F' + rowOf.get(c));
     if (!f.length) return '=E' + rowOf.get(n);
     if (n.gate === 'AND') return '=' + f.join('*');
@@ -1427,7 +1456,7 @@ function makeTable(r) {
   };
   return [['階層', '事象名', '種別', 'ゲート', COL_INPUT, '発生確率（計算）', '備考', 'ID（変更不可）'],
     ...list.map(({ node:n, depth }) => [depth, str('　'.repeat(depth) + n.name), KINDS[n.kind], n.children.length ? GATES[n.gate] : '',
-      n.children.length ? '' : n.probability, formula(n), str(n.memo), str(n.uid)])];
+      n.children.length || calc.source(n) ? '' : n.probability, formula(n), str(n.memo), str(n.uid)])];
 }
 async function exportTable() {
   const name = tableSheetName(), cells = makeTable(root());
@@ -1470,10 +1499,10 @@ async function importTable() {
   const h0 = values.findIndex(r => r.includes(COL_INPUT)), head = values[h0] ?? [];
   const ip = head.indexOf(COL_INPUT), id = head.findIndex(c => String(c).startsWith('ID'));
   if (ip < 0 || id < 0) return message('表から読込', `シート「${name}」の見出し（${COL_INPUT}、ID）が見つかりません。`);
-  const updates = [], errors = [];
+  const updates = [], errors = [], calc = makeCalc();
   values.slice(h0 + 1).forEach((row, i) => {
     const n = get(String(row[id]))?.node, p = row[ip];
-    if (!n || n.children.length) return;
+    if (!n || n.children.length || calc.source(n)) return;
     if (typeof p !== 'number' || !(p >= 0 && p <= 1)) errors.push(`${h0 + i + 2}行目「${shortText(n.name, 24)}」: ${p === '' ? '空欄' : p}`);
     else if (p !== n.probability) updates.push([n, p]);
   });
