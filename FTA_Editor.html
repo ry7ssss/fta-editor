@@ -1512,7 +1512,13 @@ function addExcelButtons(list) {
 }
 async function startPane() {
   let ready = false;
-  const sync = makeSync(writeWorkbook);
+  const autoShow = 'Office.AutoShowTaskpaneWithDocument', settings = Office.context.document.settings;
+  const sync = makeSync(async json => {
+    await writeWorkbook(json);
+    if (settings.get(autoShow)) return;                           // FTAの入ったブックは、次に開いたとき画面も自動で出す
+    settings.set(autoShow, true);
+    settings.saveAsync();
+  });
   try {
     const json = await readWorkbook();
     if (json) loadDocument(json);
