@@ -1387,19 +1387,27 @@ async function writeWorkbook(json) {
 }
 /** 図をSVG画像として作業中のシートへ。同じタブの図が既にあれば、位置と幅を保って差し替える。 */
 function insertFigure() {
-  const { width } = layout(root()), svg = makeSvg(root()).replace(/^<\?xml.*?\?>\s*/, ''), name = 'FTA図_' + page().id;
+  const { width, height } = layout(root()), svg = makeSvg(root()).replace(/^<\?xml.*?\?>\s*/, ''), name = 'FTA図_' + page().id;
   return excelTask(async ctx => {
     const shapes = ctx.workbook.worksheets.getActiveWorksheet().shapes, cell = ctx.workbook.getActiveCell();
-    shapes.load('items/name,items/left,items/top,items/width');
+    shapes.load('items/id,items/name,items/left,items/top,items/width');
     cell.load('left,top');
+    cell.select();                                                // 図形を選択中だと、その図形が置き換わるため
     await ctx.sync();
-    const old = shapes.items.find(s => s.name === name), at = old ?? cell;
-    const box = { left:at.left, top:at.top, width:old ? old.width : Math.min(width * .75, 900) };
-    const shape = shapes.addSvg(svg);
+    const known = new Set(shapes.items.map(s => s.id)), old = shapes.items.find(s => s.name === name), at = old ?? cell;
+    const w = old ? old.width : Math.min(width * .75, 900), box = { left:at.left, top:at.top, width:w, height:w * height / width };
+    // SVGを挿入できるのは共通APIだけ（ShapeCollectionにはSVG用の命令がない）
+    await new Promise((ok, ng) => Office.context.document.setSelectedDataAsync(svg, { coercionType:Office.CoercionType.XmlSvg },
+      r => r.status === Office.AsyncResultStatus.Succeeded ? ok() : ng(new Error(r.error.message))));
+    shapes.load('items/id');
+    await ctx.sync();
+    const shape = shapes.items.find(s => !known.has(s.id));
+    if (!shape) throw new Error('挿入した図を確認できません。');
     shape.name = name;
     shape.altTextDescription = 'FTA図: ' + shortText(root().name, 100);
-    shape.lockAspectRatio = true;
+    shape.lockAspectRatio = false;                                // 先に固定すると幅と高さを別々に指定できない
     Object.assign(shape, box);
+    shape.lockAspectRatio = true;
     old?.delete();
     await ctx.sync();
     setStatus(old ? 'シートの図を更新しました。' : '図をシートに挿入しました。再度「図を挿入」を押すと、同じ図を更新します。');
@@ -1525,6 +1533,7 @@ async function startPane() {
     },
   };
   if (innerWidth <= 640) toggleSide();
+  ui.toolbar.style.paddingRight = '36px';                         // Excelが右上に重ねる「‹」の分
   addExcelButtons([
     ['大きく開く', openLarge, '別ウィンドウで編集します。変更はブックに自動で反映されます'],
     ['図を挿入', insertFigure, '選択中のセルの位置に図を貼ります。2回目からは同じ図を更新します'],
